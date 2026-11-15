@@ -62,6 +62,35 @@
       border-top: 3px solid #475569 !important;
     }
 
+    /* 「按尺码」视图：本月销量双线琥珀蓝边框框选高亮样式 */
+    tr.month-sales-highlight-row > td.ms-box-cell {
+      background: linear-gradient(180deg, #fffbeb 0%, #eff6ff 100%) !important;
+      border-top: 2px solid #2563eb !important;
+      border-bottom: 2px solid #f59e0b !important;
+      box-shadow: inset 0 1px 0 #f59e0b, inset 0 -1px 0 #2563eb;
+    }
+    tr.month-sales-highlight-row > td.ms-box-label {
+      border-left: 3px double #2563eb !important;
+      color: #1d4ed8 !important;
+      font-weight: 700 !important;
+    }
+    tr.month-sales-highlight-row > td.ms-box-sum {
+      border-right: 3px double #f59e0b !important;
+      color: #b45309 !important;
+      font-weight: 800 !important;
+    }
+    .ms-val-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1.5px double #2563eb;
+      outline: 1px solid #f59e0b;
+      background-color: #ffffff;
+      color: #1e40af;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
     /* 商务风透视表格专属样式 (浅色表头 + Arial字体) */
     .biz-table {
       width: 100%;
@@ -626,7 +655,7 @@
         <span>平均售罄率: <strong id="stat-sellthrough" class="text-amber-600 font-semibold">0.0%</strong></span>
       </div>
       <div class="text-[11px] text-gray-400">
-        <i class="fa-solid fa-circle-info mr-1"></i>公式: 年售罄率 = 年累计销量 / (年累计销量 + 总库存) | 总库存 = (现库存 + 未出) - 缺货数量 | 缺货数取缺货表
+        <i class="fa-solid fa-circle-info mr-1"></i>公式: 年售罄率 = 年累计销量 / (年累计销量 + 总库存) | 月存销比 = 现库存 / 本月销量 | 总库存 = (现库存 + 未出) - 缺货数量
       </div>
     </div>
 
@@ -814,7 +843,7 @@
           <div class="bg-white border border-slate-200/90 rounded-lg p-2 shadow-2xs">
             <div class="text-[11px] font-semibold text-slate-600 mb-1.5 flex items-center justify-between">
               <span>4. 月存销比</span>
-              <span class="text-[10px] text-slate-400">6.0周转基准</span>
+              <span class="text-[10px] text-slate-400">现库存/本月销量 (6.0基准)</span>
             </div>
             <div class="flex flex-wrap gap-1" data-slicer-group="ratio">
               <button type="button" class="slicer-pill active" data-val="ALL">全部</button>
@@ -1150,26 +1179,22 @@
 
   <!-- JavaScript: 核心业务引擎与示例导入/导出系统 -->
   <script>
-    /**
-     * 系统常量与默认配置
-     */
     const SIZES_STANDARD = ['35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47'];
 
-    const ACCOUNT_CREDENTIALS = {
+    const ACCOUNT_PASSWORDS = {
       '14599': '888888',
       '095男鞋': '123456',
       '10211': 'abc@10211'
     };
 
-    // 全局数据仓库
     const STORE = {
-      products: new Map(),           // 统一货号 -> 商品资料
-      origToUnifiedMap: new Map(),   // 货号 -> 统一货号
-      salesList: [],                 // 销售流水预聚合数组
-      stockMap: new Map(),           // "uCode||color||size" -> { inStock, inTransit }
-      outMap: new Map(),             // "uCode||color||size" -> 缺货数量
-      storeMapping: new Map(),       // 店铺 -> 店铺归类
-      stockColorsByArticle: new Map(), // uCode -> Set(color)
+      products: new Map(),
+      codeToUnified: new Map(),
+      salesList: [],
+      stockMap: new Map(),
+      outMap: new Map(),
+      storeMapping: new Map(),
+      stockColorsByArticle: new Map(),
       categories: new Set(),
       stores: new Set(),
       statuses: new Set(),
@@ -1182,7 +1207,6 @@
       currentMonthLatestDate: ''
     };
 
-    // 顶部筛选与分页状态
     const FILTERS = {
       articleCodes: [],
       category: [],
@@ -1199,7 +1223,6 @@
       colorSkewFilter: 'ALL'
     };
 
-    // 按颜色视图 5 维交互式切片器状态
     const SHARE_SLICERS = {
       salesShare: 'ALL',
       diff: 'ALL',
@@ -1208,13 +1231,13 @@
       segment: 'ALL'
     };
 
-    // 货号尺码矩阵弹窗状态
+    let CACHED_AGG_ITEMS = null;
+
     const ARTICLE_MODAL_STATE = {
       uCode: null,
       mode: 'compact'
     };
 
-    // 按尺码货号店铺×颜色透视弹窗状态
     const STORE_COLOR_MODAL_STATE = {
       uCode: null,
       sortField: 'periodSales',
@@ -1228,9 +1251,6 @@
       summary: null
     };
 
-    // 聚合计算结果缓存
-    let CACHED_AGG_ITEMS = null;
-
     function registerArticleColor(uCode, color) {
       if (!uCode || !color) return;
       let set = STORE.stockColorsByArticle.get(uCode);
@@ -1242,28 +1262,25 @@
     }
 
     function refreshSalesMetadata() {
-      STORE.stores.clear();
-      let maxDate = '';
-      for (let i = 0; i < STORE.salesList.length; i++) {
-        const r = STORE.salesList[i];
-        if (r.storeClass) STORE.stores.add(r.storeClass);
-        if (r.dateStr && r.dateStr > maxDate) maxDate = r.dateStr;
-      }
       const now = new Date();
       const thisMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      let curMonthMax = '';
+      let latestInThisMonth = '';
+      let globalLatestDate = '';
+
       for (let i = 0; i < STORE.salesList.length; i++) {
-        const d = STORE.salesList[i].dateStr;
-        if (d && d.startsWith(thisMonthPrefix) && d > curMonthMax) curMonthMax = d;
-      }
-      if (!curMonthMax && maxDate) {
-        const latestPrefix = maxDate.substring(0, 7);
-        for (let i = 0; i < STORE.salesList.length; i++) {
-          const d = STORE.salesList[i].dateStr;
-          if (d && d.startsWith(latestPrefix) && d > curMonthMax) curMonthMax = d;
+        const row = STORE.salesList[i];
+        if (row.storeClass && row.storeClass !== '所有') {
+          STORE.stores.add(row.storeClass);
+        }
+        const d = row.dateStr;
+        if (d) {
+          if (d > globalLatestDate) globalLatestDate = d;
+          if (d.startsWith(thisMonthPrefix) && d > latestInThisMonth) {
+            latestInThisMonth = d;
+          }
         }
       }
-      STORE.currentMonthLatestDate = curMonthMax;
+      STORE.currentMonthLatestDate = latestInThisMonth || globalLatestDate;
     }
 
     window.addEventListener('DOMContentLoaded', () => {
@@ -1272,12 +1289,12 @@
         e.preventDefault();
         const account = document.getElementById('login-account').value.trim();
         const password = document.getElementById('login-password').value;
-        if (ACCOUNT_CREDENTIALS[account] && ACCOUNT_CREDENTIALS[account] === password) {
+        if (ACCOUNT_PASSWORDS[account] && ACCOUNT_PASSWORDS[account] === password) {
           document.getElementById('login-error').classList.add('hidden');
           document.getElementById('login-cover').classList.add('hidden');
           document.getElementById('app-header').classList.remove('hidden');
           document.getElementById('app-main').classList.remove('hidden');
-          if (STORE.products.size === 0) {
+          if (STORE.salesList.length === 0) {
             loadDemoData();
           }
         } else {
@@ -1287,36 +1304,23 @@
       });
     });
 
-    function logoutSystem() {
-      closeImportHubModal();
-      closeArticleSizeModal();
-      closeStoreColorModal();
-      closeImageModal();
-      hideHoverImage();
-      document.getElementById('login-password').value = '';
-      document.getElementById('login-error').classList.add('hidden');
-      document.getElementById('app-header').classList.add('hidden');
-      document.getElementById('app-main').classList.add('hidden');
-      document.getElementById('login-cover').classList.remove('hidden');
-      showToast('已安全退出当前账号');
-    }
-
-    function openImportHubModal() {
-      const m = document.getElementById('modal-import-hub');
-      if (m) m.classList.remove('hidden');
-    }
-
-    function closeImportHubModal() {
-      const m = document.getElementById('modal-import-hub');
-      if (m) m.classList.add('hidden');
-    }
-
-    window.openImportHubModal = openImportHubModal;
-    window.closeImportHubModal = closeImportHubModal;
-
     function initEventListeners() {
       document.getElementById('tab-color-size').addEventListener('click', () => switchTab('color-size'));
       document.getElementById('tab-color-share').addEventListener('click', () => switchTab('color-share'));
+
+      document.addEventListener('click', (e) => {
+        const container = e.target.closest('.multi-select-container');
+        document.querySelectorAll('.multi-select-container').forEach(el => {
+          if (el !== container) {
+            const menu = el.querySelector('.multi-select-menu');
+            if (menu) menu.classList.add('hidden');
+          }
+        });
+        if (container && e.target.closest('.multi-select-btn')) {
+          const menu = container.querySelector('.multi-select-menu');
+          if (menu) menu.classList.toggle('hidden');
+        }
+      });
 
       document.getElementById('filter-date-start').addEventListener('change', (e) => {
         FILTERS.dateStart = e.target.value;
@@ -1332,14 +1336,19 @@
       document.getElementById('filter-sort').addEventListener('change', (e) => {
         FILTERS.sortBy = e.target.value;
         FILTERS.currentPage = 1;
-        if (CACHED_AGG_ITEMS) sortAggregatedItems(CACHED_AGG_ITEMS, FILTERS.sortBy);
-        renderAll(false);
+        if (CACHED_AGG_ITEMS) {
+          sortAggregatedItems(CACHED_AGG_ITEMS, FILTERS.sortBy);
+          renderAll(false);
+        } else {
+          renderAll(true);
+        }
       });
 
       document.querySelectorAll('.page-size-select').forEach(sel => {
         sel.addEventListener('change', (e) => {
-          FILTERS.pageSize = parseInt(e.target.value, 10) || 20;
-          document.querySelectorAll('.page-size-select').forEach(s => s.value = String(FILTERS.pageSize));
+          const val = parseInt(e.target.value, 10) || 20;
+          FILTERS.pageSize = val;
+          document.querySelectorAll('.page-size-select').forEach(s => s.value = String(val));
           FILTERS.currentPage = 1;
           renderAll(false);
         });
@@ -1360,33 +1369,14 @@
         });
       });
 
-      // 多选下拉菜单交互
-      document.querySelectorAll('.multi-select-container').forEach(container => {
-        const btn = container.querySelector('.multi-select-btn');
-        const menu = container.querySelector('.multi-select-menu');
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          document.querySelectorAll('.multi-select-menu').forEach(m => {
-            if (m !== menu) m.classList.add('hidden');
-          });
-          menu.classList.toggle('hidden');
-        });
-        menu.addEventListener('click', (e) => e.stopPropagation());
-      });
-
-      document.addEventListener('click', () => {
-        document.querySelectorAll('.multi-select-menu').forEach(m => m.classList.add('hidden'));
-      });
-
       const btnExpandAll = document.getElementById('btn-expand-all');
       const btnCollapseAll = document.getElementById('btn-collapse-all');
       if (btnExpandAll) btnExpandAll.addEventListener('click', expandAllArticles);
       if (btnCollapseAll) btnCollapseAll.addEventListener('click', collapseAllArticles);
 
-      // 多货号粘贴与模糊搜索
+      let pasteDebounceTimer = null;
       const articleInput = document.getElementById('filter-article-input');
       const clearPasteBtn = document.getElementById('btn-clear-paste');
-      let pasteDebounceTimer = null;
       articleInput.addEventListener('input', () => {
         clearPasteBtn.classList.toggle('hidden', !articleInput.value.trim());
         if (pasteDebounceTimer) clearTimeout(pasteDebounceTimer);
@@ -1394,7 +1384,6 @@
           applyPasteArticleFilter();
         }, 180);
       });
-
       clearPasteBtn.addEventListener('click', () => {
         articleInput.value = '';
         clearPasteBtn.classList.add('hidden');
@@ -1404,7 +1393,6 @@
         showToast('已清空货号过滤条件');
       });
 
-      // 重置所有筛选
       document.getElementById('btn-reset-filters').addEventListener('click', () => {
         FILTERS.articleCodes = [];
         FILTERS.category = [];
@@ -1425,21 +1413,11 @@
         document.getElementById('filter-date-end').value = FILTERS.dateEnd;
         document.getElementById('filter-sort').value = 'sales_desc';
         document.querySelectorAll('.page-size-select').forEach(s => s.value = '20');
-
-        document.querySelectorAll('#stockout-filter-group [data-so-filter]').forEach(btn => {
-          btn.classList.toggle('active', btn.getAttribute('data-so-filter') === 'ALL');
-        });
-        document.querySelectorAll('#color-skew-filter-group [data-skew-val]').forEach(btn => {
-          btn.classList.toggle('active', btn.getAttribute('data-skew-val') === 'ALL');
-        });
-
-        resetAllShareSlicers(false);
         updateDropdownOptions();
         renderAll(true);
         showToast('已重置所有筛选条件');
       });
 
-      // 5维交互式切片器点击绑定
       document.querySelectorAll('[data-slicer-group]').forEach(groupEl => {
         const groupKey = groupEl.getAttribute('data-slicer-group');
         groupEl.querySelectorAll('.slicer-pill').forEach(btn => {
@@ -1447,18 +1425,44 @@
             groupEl.querySelectorAll('.slicer-pill').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             SHARE_SLICERS[groupKey] = btn.getAttribute('data-val');
-            updateSlicerSummaryBadge();
             FILTERS.currentPage = 1;
+            updateSlicerSummaryBadge();
             renderAll(false);
           });
         });
       });
 
       document.getElementById('btn-reset-slicers').addEventListener('click', () => {
-        resetAllShareSlicers(true);
+        Object.keys(SHARE_SLICERS).forEach(k => SHARE_SLICERS[k] = 'ALL');
+        document.querySelectorAll('[data-slicer-group]').forEach(groupEl => {
+          groupEl.querySelectorAll('.slicer-pill').forEach(b => {
+            b.classList.toggle('active', b.getAttribute('data-val') === 'ALL');
+          });
+        });
+        FILTERS.currentPage = 1;
+        updateSlicerSummaryBadge();
+        renderAll(false);
+        showToast('已重置颜色维度切片器');
       });
 
-      // 店铺×颜色弹窗排序监听
+      document.getElementById('excel-file-input').addEventListener('change', handleExcelUpload);
+      document.getElementById('btn-download-sample-file').addEventListener('click', () => downloadStandardTemplate(true));
+      document.getElementById('btn-import-sample-direct').addEventListener('click', importBuiltInSample);
+      document.getElementById('btn-export-pdf').addEventListener('click', exportToLandscapePDF);
+
+      document.getElementById('btn-logout').addEventListener('click', () => {
+        closeArticleSizeModal();
+        closeStoreColorModal();
+        closeImportHubModal();
+        closeImageModal();
+        document.getElementById('login-password').value = '';
+        document.getElementById('login-error').classList.add('hidden');
+        document.getElementById('app-header').classList.add('hidden');
+        document.getElementById('app-main').classList.add('hidden');
+        document.getElementById('login-cover').classList.remove('hidden');
+        showToast('已安全退出当前账号');
+      });
+
       const ascSortField = document.getElementById('modal-asc-sort-field');
       const ascSortDir = document.getElementById('modal-asc-sort-dir');
       if (ascSortField) {
@@ -1471,35 +1475,6 @@
         ascSortDir.addEventListener('click', () => {
           STORE_COLOR_MODAL_STATE.sortDir = STORE_COLOR_MODAL_STATE.sortDir === 'desc' ? 'asc' : 'desc';
           renderStoreColorModalTable();
-        });
-      }
-
-      // 顶部导入、模板下载、PDF导出与退出按钮
-      document.getElementById('btn-download-sample-file').addEventListener('click', () => downloadStandardTemplate(true));
-      document.getElementById('btn-import-sample-direct').addEventListener('click', () => importBuiltInSample());
-      document.getElementById('excel-file-input').addEventListener('change', handleExcelUpload);
-      document.getElementById('btn-export-pdf').addEventListener('click', exportToLandscapePDF);
-      document.getElementById('btn-logout').addEventListener('click', logoutSystem);
-
-      // 拖拽上传区域
-      const dropZone = document.getElementById('drop-zone');
-      const dropInput = document.getElementById('drop-zone-file-input');
-      if (dropZone && dropInput) {
-        dropZone.addEventListener('click', () => dropInput.click());
-        dropZone.addEventListener('dragover', (e) => {
-          e.preventDefault();
-          dropZone.classList.add('border-amber-500', 'bg-amber-50/40');
-        });
-        dropZone.addEventListener('dragleave', () => {
-          dropZone.classList.remove('border-amber-500', 'bg-amber-50/40');
-        });
-        dropZone.addEventListener('drop', (e) => {
-          e.preventDefault();
-          dropZone.classList.remove('border-amber-500', 'bg-amber-50/40');
-          if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-            closeImportHubModal();
-            processUploadedFile(e.dataTransfer.files[0]);
-          }
         });
       }
     }
@@ -1522,7 +1497,6 @@
         view2.classList.remove('hidden');
         view1.classList.add('hidden');
       }
-      FILTERS.currentPage = 1;
       renderAll(false);
     }
 
@@ -1537,6 +1511,27 @@
       renderAll(true);
     }
 
+    function setSizeStockoutFilter(val) {
+      FILTERS.sizeStockoutFilter = val;
+      FILTERS.currentPage = 1;
+      document.querySelectorAll('#stockout-filter-group .slicer-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-so-filter') === val);
+      });
+      renderAll(false);
+    }
+
+    function setColorSkewFilter(val) {
+      FILTERS.colorSkewFilter = val;
+      FILTERS.currentPage = 1;
+      document.querySelectorAll('#color-skew-filter-group .slicer-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-skew-val') === val);
+      });
+      renderAll(false);
+    }
+
+    window.setSizeStockoutFilter = setSizeStockoutFilter;
+    window.setColorSkewFilter = setColorSkewFilter;
+
     function hasActiveShareSlicers() {
       return Object.values(SHARE_SLICERS).some(v => v !== 'ALL') || FILTERS.colorSkewFilter !== 'ALL';
     }
@@ -1544,7 +1539,7 @@
     function updateSlicerSummaryBadge() {
       const badge = document.getElementById('slicer-active-summary');
       if (!badge) return;
-      const activeCount = Object.values(SHARE_SLICERS).filter(v => v !== 'ALL').length + (FILTERS.colorSkewFilter !== 'ALL' ? 1 : 0);
+      const activeCount = Object.values(SHARE_SLICERS).filter(v => v !== 'ALL').length;
       if (activeCount > 0) {
         badge.innerText = `已启用 ${activeCount} 项切片过滤`;
         badge.classList.remove('hidden');
@@ -1553,1005 +1548,512 @@
       }
     }
 
-    function resetAllShareSlicers(triggerRender = true) {
-      Object.keys(SHARE_SLICERS).forEach(k => SHARE_SLICERS[k] = 'ALL');
-      document.querySelectorAll('[data-slicer-group]').forEach(groupEl => {
-        groupEl.querySelectorAll('.slicer-pill').forEach(btn => {
-          btn.classList.toggle('active', btn.getAttribute('data-val') === 'ALL');
-        });
-      });
-      FILTERS.colorSkewFilter = 'ALL';
-      document.querySelectorAll('#color-skew-filter-group [data-skew-val]').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-skew-val') === 'ALL');
-      });
-      updateSlicerSummaryBadge();
-      if (triggerRender) {
-        FILTERS.currentPage = 1;
-        renderAll(false);
-        showToast('已重置颜色维度切片器');
-      }
-    }
-
-    function setSizeStockoutFilter(filterVal) {
-      FILTERS.sizeStockoutFilter = filterVal;
-      document.querySelectorAll('#stockout-filter-group [data-so-filter]').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-so-filter') === filterVal);
-      });
-      FILTERS.currentPage = 1;
-      renderAll(false);
-    }
-    window.setSizeStockoutFilter = setSizeStockoutFilter;
-
-    function setColorSkewFilter(filterVal) {
-      FILTERS.colorSkewFilter = filterVal;
-      document.querySelectorAll('#color-skew-filter-group [data-skew-val]').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-skew-val') === filterVal);
-      });
-      updateSlicerSummaryBadge();
-      FILTERS.currentPage = 1;
-      renderAll(false);
-    }
-    window.setColorSkewFilter = setColorSkewFilter;
-
     /**
-     * 构建5张标准工作表的示例 Excel 工作簿
+     * 过滤「按颜色」视图的5维交互式切片器及颜色下偏筛选 (月存销比 = 现库存 / 本月销量)
      */
-    function buildStandardSampleWorkbook(withSampleData = true) {
-      const wb = XLSX.utils.book_new();
+    function applyColorShareSlicers(baseItems) {
+      const skewFilter = FILTERS.colorSkewFilter || 'ALL';
+      const hasColorSlicer = Object.values(SHARE_SLICERS).some(v => v !== 'ALL');
 
-      const prodHeaders = ['货号', '图片链接', '年份', '季节', '二级类目', '四级类目', '货品状态', '统一货号', '是否同款'];
-      const prodRows = withSampleData ? [
-        ['G15M852058', 'https://placehold.co/120x120/fef3c7/b45309?text=G15M852058', '2026', '四季', '男鞋', '户外休闲鞋', '新品', 'G15M852058', '是'],
-        ['G16M171046', 'https://placehold.co/120x120/e0f2fe/0369a1?text=G16M171046', '2026', '四季', '男鞋', '户外休闲鞋', '正常在售', 'G16M171046', '是'],
-        ['G16S852004', 'https://placehold.co/120x120/d1fae5/047857?text=G16S852004', '2026', '春季', '男鞋', '登山鞋', '正常在售', 'G16S852004', '是']
-      ] : [];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([prodHeaders, ...prodRows]), '商品资料');
+      const result = [];
+      for (let i = 0; i < baseItems.length; i++) {
+        const item = baseItems[i];
+        const sk = item.colorSkewInfo;
 
-      const salesHeaders = ['货号', '颜色', '尺码', '店铺', '条码', '日期', '退货量', '退货额', '销量', '销额', '店铺归类', '统一货号'];
-      const salesRows = [];
-      if (withSampleData) {
-        const sampleConfigs = [
-          { uCode: 'G15M852058', color: '米白/黑', store: '骆驼官方旗舰店', storeClass: '天猫集团', baseQty: 260 },
-          { uCode: 'G15M852058', color: '银桦黄', store: '骆驼抖音旗舰店', storeClass: '抖音', baseQty: 140 },
-          { uCode: 'G15M852058', color: '黑色', store: '骆驼京东自营店', storeClass: '京东自营', baseQty: 95 },
-          { uCode: 'G16M171046', color: '米白/黑', store: '骆驼官方旗舰店', storeClass: '天猫集团', baseQty: 310 },
-          { uCode: 'G16M171046', color: '黑色', store: '骆驼拼多多旗舰店', storeClass: '拼多多', baseQty: 190 },
-          { uCode: 'G16M171046', color: '灰色', store: '骆驼唯品专场店', storeClass: '唯品', baseQty: 75 },
-          { uCode: 'G16S852004', color: '松叶绿', store: '骆驼男鞋专卖店', storeClass: '男鞋店', baseQty: 210 },
-          { uCode: 'G16S852004', color: '米白/黑', store: '骆驼抖音旗舰店', storeClass: '抖音', baseQty: 250 }
-        ];
-        const sizes = ['38', '39', '40', '41', '42', '43', '44'];
-        const weights = { '38': 0.06, '39': 0.14, '40': 0.24, '41': 0.25, '42': 0.18, '43': 0.09, '44': 0.04 };
-        const dates = ['2026-03-15', '2026-06-20', '2026-09-10', '2026-10-01'];
+        if (skewFilter !== 'ALL') {
+          if (skewFilter === 'SKEWED' && (!sk || !sk.isSkewed)) continue;
+          if (skewFilter === 'SEVERE' && (!sk || sk.skewLevel !== 'SEVERE')) continue;
+          if (skewFilter === 'SHORT_SKEW' && (!sk || sk.shortColors.length === 0)) continue;
+          if (skewFilter === 'OVER_SKEW' && (!sk || sk.overColors.length === 0)) continue;
+          if (skewFilter === 'BALANCED' && sk && sk.isSkewed) continue;
+        }
 
-        sampleConfigs.forEach(cfg => {
-          sizes.forEach(sz => {
-            dates.forEach((dt, dIdx) => {
-              const qty = Math.max(5, Math.round(cfg.baseQty * weights[sz] * (dIdx === 3 ? 1.4 : 0.8)));
-              salesRows.push([
-                cfg.uCode, cfg.color, sz, cfg.store, `${cfg.uCode}${sz}`, dt,
-                Math.round(qty * 0.05), Math.round(qty * 0.05 * 299),
-                qty, qty * 299, cfg.storeClass, cfg.uCode
-              ]);
-            });
-          });
-        });
-      }
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([salesHeaders, ...salesRows]), '销售数据');
+        if (!hasColorSlicer) {
+          result.push(item);
+          continue;
+        }
 
-      const stockHeaders = ['货号', '条码', '仓库', '颜色', '尺码', '在途库存', '在仓库存', '统一货号'];
-      const stockRows = [];
-      if (withSampleData) {
-        const stockConfigs = [
-          { uCode: 'G15M852058', color: '米白/黑', inStock: 420, inTransit: 60 },
-          { uCode: 'G15M852058', color: '银桦黄', inStock: 45, inTransit: 0 },
-          { uCode: 'G15M852058', color: '黑色', inStock: 310, inTransit: 40 },
-          { uCode: 'G16M171046', color: '米白/黑', inStock: 80, inTransit: 20 },
-          { uCode: 'G16M171046', color: '黑色', inStock: 120, inTransit: 0 },
-          { uCode: 'G16M171046', color: '灰色', inStock: 560, inTransit: 80 },
-          { uCode: 'G16S852004', color: '松叶绿', inStock: 480, inTransit: 50 },
-          { uCode: 'G16S852004', color: '米白/黑', inStock: 190, inTransit: 30 }
-        ];
-        const sizes = ['38', '39', '40', '41', '42', '43', '44'];
-        const weights = { '38': 0.08, '39': 0.15, '40': 0.20, '41': 0.18, '42': 0.22, '43': 0.11, '44': 0.06 };
-        stockConfigs.forEach(cfg => {
-          sizes.forEach(sz => {
-            stockRows.push([
-              cfg.uCode, `${cfg.uCode}${sz}`, '华南中心仓', cfg.color, sz,
-              Math.round(cfg.inTransit * weights[sz]),
-              Math.round(cfg.inStock * weights[sz]),
-              cfg.uCode
-            ]);
-          });
-        });
-      }
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([stockHeaders, ...stockRows]), '库存数据');
+        const matchedColors = item.colors.filter(c => {
+          const salesSharePct = item.totalSales > 0 ? (c.sales / item.totalSales) * 100 : 0;
+          const stockSharePct = item.totalStock > 0 ? (c.totalStock / item.totalStock) * 100 : 0;
+          const diffPct = stockSharePct - salesSharePct;
+          const cSellNum = (c.yearSales + c.totalStock) > 0 ? (c.yearSales / (c.yearSales + c.totalStock) * 100) : 0;
+          // 月存销比 = 现库存 / 本月销量
+          const cRatioNum = c.monthSales > 0 ? (c.inStock / c.monthSales) : null;
+          const cSellStr = (c.yearSales + c.totalStock) > 0 ? cSellNum.toFixed(1) + '%' : '';
+          const cRatioStr = cRatioNum !== null ? cRatioNum.toFixed(1) : '';
+          const cSeg = (c.sales > 0 || c.totalStock > 0) ? getClassification(cSellStr, cRatioStr) : '';
 
-      const outHeaders = ['货号', '条码', '颜色', '尺码', '缺货数量', '统一货号'];
-      const outRows = withSampleData ? [
-        ['G15M852058', 'G15M85205840', '银桦黄', '40', 18, 'G15M852058'],
-        ['G15M852058', 'G15M85205841', '银桦黄', '41', 24, 'G15M852058'],
-        ['G16M171046', 'G16M17104641', '米白/黑', '41', 35, 'G16M171046'],
-        ['G16M171046', 'G16M17104642', '米白/黑', '42', 20, 'G16M171046']
-      ] : [];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([outHeaders, ...outRows]), '缺货数据');
+          if (SHARE_SLICERS.salesShare === 'HIGH' && !(salesSharePct >= 50)) return false;
+          if (SHARE_SLICERS.salesShare === 'MID' && !(salesSharePct >= 20 && salesSharePct < 50)) return false;
+          if (SHARE_SLICERS.salesShare === 'LOW' && !(salesSharePct < 20)) return false;
 
-      const helperHeaders = ['店铺', '店铺归类', '平台', '渠道类型', '负责人', '备注'];
-      const helperRows = withSampleData ? [
-        ['骆驼官方旗舰店', '天猫集团', '天猫', '自营电商', '张经理', '主力旗舰店'],
-        ['骆驼抖音旗舰店', '抖音', '抖音', '直播电商', '李经理', '直播自播'],
-        ['骆驼京东自营店', '京东自营', '京东', '平台自营', '王经理', '仓配一体'],
-        ['骆驼拼多多旗舰店', '拼多多', '拼多多', '社交电商', '赵经理', '百亿补贴'],
-        ['骆驼唯品专场店', '唯品', '唯品会', '特卖渠道', '孙经理', '特卖专场'],
-        ['骆驼男鞋专卖店', '男鞋店', '天猫', '专卖矩阵', '周经理', '垂直男鞋']
-      ] : [];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([helperHeaders, ...helperRows]), '辅助表');
+          if (SHARE_SLICERS.diff === 'OVER' && !(diffPct > 5)) return false;
+          if (SHARE_SLICERS.diff === 'BAL' && !(diffPct >= -5 && diffPct <= 5)) return false;
+          if (SHARE_SLICERS.diff === 'SHORT' && !(diffPct < -5)) return false;
 
-      return wb;
-    }
+          if (SHARE_SLICERS.sellthrough === 'HIGH' && !(cSellNum >= 60)) return false;
+          if (SHARE_SLICERS.sellthrough === 'MID' && !(cSellNum >= 30 && cSellNum < 60)) return false;
+          if (SHARE_SLICERS.sellthrough === 'LOW' && !(cSellNum < 30)) return false;
 
-    function downloadStandardTemplate(withSampleData = true) {
-      try {
-        const wb = buildStandardSampleWorkbook(withSampleData);
-        const filename = withSampleData
-          ? `畅销款主推款SKU颜色尺码监控_标准示例模板_${new Date().toISOString().substring(0, 10)}.xlsx`
-          : `畅销款主推款SKU颜色尺码监控_空白导入模板.xlsx`;
-        XLSX.writeFile(wb, filename);
-        showToast(withSampleData ? '已下载包含5张工作表的完整示例模板！' : '已下载空白标准表头模板！');
-      } catch (err) {
-        console.error('Template download error:', err);
-        showToast('模板生成失败，请重试', true);
-      }
-    }
-    window.downloadStandardTemplate = downloadStandardTemplate;
-
-    function importBuiltInSample() {
-      closeImportHubModal();
-      const overlay = document.getElementById('loading-overlay');
-      const title = document.getElementById('loading-title');
-      const desc = document.getElementById('loading-desc');
-      const bar = document.getElementById('loading-bar');
-      const percent = document.getElementById('loading-percent');
-      const step = document.getElementById('loading-step');
-
-      overlay.classList.remove('hidden');
-      title.innerText = '正在导入内置标准5工作表示例模板...';
-      desc.innerText = '模拟真实 Excel 二进制流解析（商品资料/销售数据/库存数据/缺货数据/辅助表）';
-      bar.style.width = '20%';
-      percent.innerText = '20%';
-      step.innerText = '生成标准工作簿字节流';
-
-      setTimeout(() => {
-        const wb = buildStandardSampleWorkbook(true);
-        const wbOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-        processLargeWorkbook(wbOut, {
-          onProgress: (p, msg) => {
-            bar.style.width = `${p}%`;
-            percent.innerText = `${p}%`;
-            step.innerText = msg;
-          },
-          onComplete: (summary) => {
-            bar.style.width = '100%';
-            percent.innerText = '100%';
-            step.innerText = '示例数据解析完成';
-            setTimeout(() => {
-              overlay.classList.add('hidden');
-              FILTERS.currentPage = 1;
-              renderAll(true);
-              showToast(`已成功导入标准示例：共 ${summary.productCount} 款商品，${summary.salesCount} 条聚合流水！`);
-            }, 200);
-          },
-          onError: (errMsg) => {
-            overlay.classList.add('hidden');
-            showToast(`示例导入异常: ${errMsg}`, true);
+          if (SHARE_SLICERS.ratio !== 'ALL') {
+            if (cRatioNum === null) return false;
+            if (SHARE_SLICERS.ratio === 'FAST' && !(cRatioNum <= 3.0)) return false;
+            if (SHARE_SLICERS.ratio === 'NORMAL' && !(cRatioNum > 3.0 && cRatioNum <= 6.0)) return false;
+            if (SHARE_SLICERS.ratio === 'SLOW' && !(cRatioNum > 6.0)) return false;
           }
+
+          if (SHARE_SLICERS.segment !== 'ALL' && cSeg !== SHARE_SLICERS.segment) return false;
+
+          return true;
         });
-      }, 60);
-    }
-    window.importBuiltInSample = importBuiltInSample;
 
-    function handleModalFileSelect(e) {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      e.target.value = '';
-      closeImportHubModal();
-      processUploadedFile(file);
-    }
-    window.handleModalFileSelect = handleModalFileSelect;
-
-    function handleExcelUpload(e) {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      e.target.value = '';
-      processUploadedFile(file);
-    }
-
-    function processUploadedFile(file) {
-      const overlay = document.getElementById('loading-overlay');
-      const title = document.getElementById('loading-title');
-      const desc = document.getElementById('loading-desc');
-      const bar = document.getElementById('loading-bar');
-      const percent = document.getElementById('loading-percent');
-      const step = document.getElementById('loading-step');
-
-      overlay.classList.remove('hidden');
-      const fileSizeMb = (file.size / (1024 * 1024)).toFixed(1);
-      title.innerText = `正在高速解析文件: ${file.name}`;
-      desc.innerText = `文件大小 ${fileSizeMb} MB，正在启动分层流式内存优化引擎...`;
-      bar.style.width = '10%';
-      percent.innerText = '10%';
-      step.innerText = '读取二进制字节流';
-
-      const reader = new FileReader();
-      reader.onerror = function() {
-        overlay.classList.add('hidden');
-        showToast('读取文件失败，请检查文件是否被占用或损坏', true);
-      };
-
-      reader.onload = function(evt) {
-        bar.style.width = '20%';
-        percent.innerText = '20%';
-        step.innerText = '正在解析工作簿数据表...';
-
-        setTimeout(() => {
-          try {
-            processLargeWorkbook(evt.target.result, {
-              onProgress: (p, msg) => {
-                bar.style.width = `${p}%`;
-                percent.innerText = `${p}%`;
-                step.innerText = msg;
-              },
-              onComplete: (summary) => {
-                bar.style.width = '100%';
-                percent.innerText = '100%';
-                step.innerText = '全量计算与聚合完成';
-                setTimeout(() => {
-                  overlay.classList.add('hidden');
-                  FILTERS.currentPage = 1;
-                  renderAll(true);
-                  showToast(`解析成功！加载 ${summary.salesCount.toLocaleString()} 条销售数据，聚合 ${STORE.products.size} 款商品！`);
-                }, 200);
-              },
-              onError: (errMsg) => {
-                overlay.classList.add('hidden');
-                showToast(`读取文件异常: ${errMsg}`, true);
-              }
-            });
-          } catch (err) {
-            console.error('Fatal load error:', err);
-            overlay.classList.add('hidden');
-            showToast(`读取Excel文件异常: ${err.message || '格式不支持'}`, true);
-          }
-        }, 40);
-      };
-
-      reader.readAsArrayBuffer(file);
+        if (matchedColors.length > 0) {
+          result.push({
+            ...item,
+            colors: matchedColors
+          });
+        }
+      }
+      return result;
     }
 
     /**
-     * 极速字符串驻留池与数据清洗工具
+     * 过滤「按尺码」视图的断码风险等级筛选
      */
-    const STR_CACHE = new Map();
-    function internStr(s) {
-      if (s === undefined || s === null) return '';
-      const str = String(s).trim();
-      let cached = STR_CACHE.get(str);
-      if (!cached) {
-        cached = str;
-        if (STR_CACHE.size < 35000) STR_CACHE.set(str, cached);
-      }
-      return cached;
-    }
-
-    function cleanCode(val) {
-      if (val === undefined || val === null) return '';
-      return internStr(String(val).trim().replace(/\.0+$/, '').toUpperCase());
-    }
-
-    function cleanSize(val) {
-      if (val === undefined || val === null) return '';
-      return internStr(String(val).trim().replace(/\.0+$/, ''));
-    }
-
-    function extractCellRaw(cell) {
-      if (cell === undefined || cell === null) return undefined;
-      if (typeof cell === 'object') {
-        return cell.v !== undefined ? cell.v : cell.w;
-      }
-      return cell;
-    }
-
-    function parseSafeNumber(val) {
-      if (typeof val === 'number') return isNaN(val) ? 0 : val;
-      if (!val) return 0;
-      if (typeof val === 'string') {
-        const s = val.replace(/,/g, '').trim();
-        const num = parseFloat(s);
-        return isNaN(num) ? 0 : num;
-      }
-      return 0;
+    function applySizeStockoutFilter(baseItems) {
+      const f = FILTERS.sizeStockoutFilter || 'ALL';
+      if (f === 'ALL') return baseItems;
+      return baseItems.filter(it => {
+        const so = it.stockoutSummary;
+        if (!so) return false;
+        if (f === 'RISK_ANY') return so.worstStatus === 'OUT_NOW' || so.worstStatus === 'CRITICAL' || so.worstStatus === 'WARNING';
+        if (f === 'OUT_NOW') return so.outNowCount > 0;
+        if (f === 'CRITICAL') return so.criticalCount > 0;
+        if (f === 'WARNING') return so.warningCount > 0;
+        if (f === 'WATCH') return so.watchCount > 0;
+        return true;
+      });
     }
 
     /**
-     * 格式化输出：对于库销占比差，仅在有库存时显示 0.0%，无库存不显示
-     */
-    function fmtZeroEmpty(num, isPct = false, isDiff = false, hasStock = false) {
-      if (num === null || num === undefined || isNaN(num)) return '';
-      if (isDiff) {
-        if (num > 0.05) return `<span class="metric-blue">+${num.toFixed(1)}%</span>`;
-        if (num < -0.05) return `<span class="metric-red">${num.toFixed(1)}%</span>`;
-        return hasStock ? `<span class="text-gray-400">0.0%</span>` : '';
-      }
-      if (num === 0) return '';
-      if (isPct) {
-        return num > 0.05 ? num.toFixed(1) + '%' : '';
-      }
-      return num.toLocaleString();
-    }
-
-    /**
-     * 计算单尺码预计断码天数与状态标签
-     * 测算公式：预计可售天数 = 现库存 / (本月销量 / 30)
+     * 计算单尺码预计断码天数与预警状态 (预计可售天数 = 现库存 / (本月销量 / 30))
      */
     function calcSizeStockoutInfo(inStock, monthSales, inTransit = 0) {
-      const curStock = Number(inStock) || 0;
-      const mSales = Number(monthSales) || 0;
-      const trStock = Number(inTransit) || 0;
+      const cur = Number(inStock) || 0;
+      const mSale = Number(monthSales) || 0;
+      const tr = Number(inTransit) || 0;
 
-      if (mSales <= 0) {
-        return {
-          status: 'NO_SALES',
-          days: null,
-          dailySales: 0,
-          cellHtml: ''
-        };
+      if (cur <= 0 && mSale <= 0 && tr <= 0) {
+        return { status: 'NONE', days: null, cellHtml: '' };
       }
-
-      const dailySales = mSales / 30;
-      if (curStock <= 0) {
-        const transitTip = trStock > 0 ? ` (在途${trStock})` : '';
+      if (cur <= 0 && mSale > 0) {
+        const transitTag = tr > 0 ? `<span class="text-[10px] text-sky-600 block">在途${tr}</span>` : '';
         return {
           status: 'OUT_NOW',
           days: 0,
-          dailySales,
-          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold shadow-2xs" title="本月销量${mSales}，现库存为0${transitTip}">已断码</span>`
+          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold leading-tight">已断码</span>${transitTag}`
+        };
+      }
+      if (mSale <= 0) {
+        return {
+          status: 'SAFE_NO_SALE',
+          days: 999,
+          cellHtml: cur > 0 ? `<span class="text-[11px] text-slate-400">充足</span>` : ''
         };
       }
 
-      const days = curStock / dailySales;
-      const roundedDays = Math.max(1, Math.round(days));
+      const dailySales = mSale / 30;
+      const days = Math.floor(cur / dailySales);
 
       if (days <= 7) {
         return {
           status: 'CRITICAL',
           days,
-          dailySales,
-          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-orange-500 text-white text-[11px] font-bold shadow-2xs" title="日均销${dailySales.toFixed(1)}，现库存${curStock}预计${roundedDays}天断码">${roundedDays}天极危</span>`
+          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 border border-orange-300 text-[11px] font-bold leading-tight">${days}天断码</span>`
         };
       }
       if (days <= 15) {
         return {
           status: 'WARNING',
           days,
-          dailySales,
-          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold" title="日均销${dailySales.toFixed(1)}，现库存${curStock}预计${roundedDays}天断码">${roundedDays}天预警</span>`
+          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-semibold leading-tight">${days}天预警</span>`
         };
       }
       if (days <= 30) {
         return {
           status: 'WATCH',
           days,
-          dailySales,
-          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[11px] font-semibold" title="日均销${dailySales.toFixed(1)}，预计可售${roundedDays}天">${roundedDays}天关注</span>`
+          cellHtml: `<span class="inline-block px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[11px] leading-tight">${days}天可售</span>`
         };
       }
       return {
         status: 'SAFE',
         days,
-        dailySales,
-        cellHtml: `<span class="text-emerald-600 text-[11px] font-medium" title="日均销${dailySales.toFixed(1)}，预计可售${roundedDays}天">${roundedDays}天</span>`
+        cellHtml: `<span class="text-[11px] text-emerald-600 font-medium">${days}天</span>`
       };
     }
 
-    const DATE_PARSE_CACHE = new Map();
+    function fmtZeroEmpty(num, isPct = false, isDiff = false, hasStock = false) {
+      if (num === null || num === undefined || isNaN(num)) return '';
+      if (isDiff) {
+        if (num > 0.05) return `<span class="metric-blue">+${num.toFixed(1)}%</span>`;
+        if (num < -0.05) return `<span class="metric-red">${num.toFixed(1)}%</span>`;
+        return hasStock ? `<span class="text-gray-500">0.0%</span>` : '';
+      }
+      if (isPct) {
+        return num > 0.05 ? num.toFixed(1) + '%' : '';
+      }
+      return num !== 0 ? num.toLocaleString() : '';
+    }
+
+    function closeImportHubModal() {
+      const m = document.getElementById('modal-import-hub');
+      if (m) m.classList.add('hidden');
+    }
+    window.closeImportHubModal = closeImportHubModal;
+
+    function buildStandardSampleWorkbook(withData = true) {
+      const wb = XLSX.utils.book_new();
+      const prodRows = [
+        ['货号', '图片链接', '年份', '季节', '二级类目', '四级类目', '货品状态', '统一货号', '是否同款']
+      ];
+      const salesRows = [
+        ['货号', '颜色', '尺码', '店铺', '条码', '日期', '退货量', '退货额', '销量', '销额', '店铺归类', '统一货号']
+      ];
+      const stockRows = [
+        ['货号', '条码', '仓库', '颜色', '尺码', '在途库存', '在仓库存', '统一货号']
+      ];
+      const outRows = [
+        ['货号', '条码', '颜色', '尺码', '缺货数量', '统一货号']
+      ];
+      const auxRows = [
+        ['店铺', '店铺归类', '平台', '渠道类型', '负责人', '备注']
+      ];
+
+      if (withData) {
+        prodRows.push(
+          ['G15M852058', 'https://placehold.co/120x120/fef3c7/b45309?text=G15M852058', '2026', '四季', '鞋类', '户外休闲鞋', '新品', 'G15M852058', '是'],
+          ['G16M171046', 'https://placehold.co/120x120/e0f2fe/0369a1?text=G16M171046', '2026', '四季', '鞋类', '户外休闲鞋', '正常在售', 'G16M171046', '是']
+        );
+        salesRows.push(
+          ['G15M852058', '米白/黑', '40', '骆驼天猫旗舰店', '690001', '2026-10-15', 2, 598, 420, 125580, '天猫旗舰店', 'G15M852058'],
+          ['G15M852058', '米白/黑', '41', '骆驼京东自营店', '690002', '2026-10-16', 1, 299, 580, 173420, '京东自营', 'G15M852058'],
+          ['G15M852058', '银桦黄', '42', '骆驼抖音旗舰店', '690003', '2026-10-18', 0, 0, 310, 92690, '抖音官方旗舰店', 'G15M852058'],
+          ['G16M171046', '米白/黑', '41', '骆驼天猫旗舰店', '690004', '2026-10-18', 1, 299, 640, 191360, '天猫旗舰店', 'G16M171046']
+        );
+        stockRows.push(
+          ['G15M852058', '690001', '佛山总仓', '米白/黑', '40', 80, 160, 'G15M852058'],
+          ['G15M852058', '690002', '佛山总仓', '米白/黑', '41', 50, 90, 'G15M852058'],
+          ['G15M852058', '690003', '佛山总仓', '银桦黄', '42', 0, 45, 'G15M852058'],
+          ['G16M171046', '690004', '佛山总仓', '米白/黑', '41', 120, 110, 'G16M171046']
+        );
+        outRows.push(
+          ['G15M852058', '690002', '米白/黑', '41', 12, 'G15M852058']
+        );
+        auxRows.push(
+          ['骆驼天猫旗舰店', '天猫旗舰店', '天猫', '自营电商', '张经理', '核心主店'],
+          ['骆驼京东自营店', '京东自营', '京东', '自营电商', '李经理', '京东主力']
+        );
+      }
+
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(prodRows), '商品资料');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(salesRows), '销售数据');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(stockRows), '库存数据');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(outRows), '缺货数据');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(auxRows), '辅助表');
+      return wb;
+    }
+
+    function downloadStandardTemplate(withData = true) {
+      const wb = buildStandardSampleWorkbook(withData);
+      const fname = withData ? '畅销款SKU监控_标准数据示例模板.xlsx' : '畅销款SKU监控_空白导入模板.xlsx';
+      XLSX.writeFile(wb, fname);
+      showToast(`已触发下载: ${fname}`);
+    }
+
+    function importBuiltInSample() {
+      closeImportHubModal();
+      const wb = buildStandardSampleWorkbook(true);
+      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      processArrayBufferWorkbook(buf, '内置标准示例工作簿.xlsx');
+    }
+
+    function handleModalFileSelect(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      e.target.value = '';
+      closeImportHubModal();
+      processUploadedFile(file);
+    }
+
+    function handleExcelUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      e.target.value = '';
+      processUploadedFile(file);
+    }
+
+    function processUploadedFile(file) {
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        processArrayBufferWorkbook(evt.target.result, file.name);
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function cleanCode(val) {
+      if (val === undefined || val === null) return '';
+      return String(val).trim().replace(/\.0+$/, '').toUpperCase();
+    }
+
+    function cleanSize(val) {
+      if (val === undefined || val === null) return '';
+      return String(val).trim().replace(/\.0+$/, '');
+    }
+
+    function parseSafeNumber(val) {
+      if (typeof val === 'number') return isNaN(val) ? 0 : val;
+      if (!val) return 0;
+      const num = parseFloat(String(val).replace(/,/g, '').trim());
+      return isNaN(num) ? 0 : num;
+    }
+
     function parseSafeDate(raw) {
       if (raw === undefined || raw === null || raw === '') return { dateStr: '', yearStr: '' };
-      const cached = DATE_PARSE_CACHE.get(raw);
-      if (cached) return cached;
-
-      let dateStr = '';
-      let yearStr = '';
-
       if (typeof raw === 'number' && raw > 25000 && raw < 75000) {
-        const wholeDays = Math.floor(raw);
-        const ms = (wholeDays - 25569) * 86400000;
-        const d = new Date(ms);
+        const d = new Date((Math.floor(raw) - 25569) * 86400000);
         const y = d.getUTCFullYear();
         const m = String(d.getUTCMonth() + 1).padStart(2, '0');
         const day = String(d.getUTCDate()).padStart(2, '0');
-        dateStr = `${y}-${m}-${day}`;
-        yearStr = String(y);
-      } else if (raw instanceof Date) {
-        if (!isNaN(raw.getTime())) {
-          const y = raw.getFullYear();
-          const m = String(raw.getMonth() + 1).padStart(2, '0');
-          const day = String(raw.getDate()).padStart(2, '0');
-          dateStr = `${y}-${m}-${day}`;
-          yearStr = String(y);
-        }
-      } else {
-        let s = String(raw).trim()
-          .replace(/[\uFEFF\u200B]/g, '')
-          .split(/\s+/)[0]
-          .replace(/年/g, '-')
-          .replace(/月/g, '-')
-          .replace(/日/g, '')
-          .replace(/\//g, '-')
-          .replace(/\./g, '-');
+        return { dateStr: `${y}-${m}-${day}`, yearStr: String(y) };
+      }
+      const s = String(raw).trim().split(/\s+/)[0].replace(/[./年月]/g, '-').replace(/日/g, '');
+      const parts = s.split('-');
+      if (parts.length >= 3 && parts[0].length === 4) {
+        const y = parts[0];
+        const m = parts[1].padStart(2, '0');
+        const d = parts[2].substring(0, 2).padStart(2, '0');
+        return { dateStr: `${y}-${m}-${d}`, yearStr: y };
+      }
+      return { dateStr: s, yearStr: s.substring(0, 4) || '' };
+    }
 
-        const parts = s.split('-');
-        if (parts.length >= 3) {
-          if (parts[0].length === 4) {
-            const y = parts[0];
-            const m = parts[1].padStart(2, '0');
-            const d = parts[2].substring(0, 2).padStart(2, '0');
-            dateStr = `${y}-${m}-${d}`;
-            yearStr = y;
-          } else if (parts[2].substring(0, 4).length === 4) {
-            const y = parts[2].substring(0, 4);
-            const m = parts[0].padStart(2, '0');
-            const d = parts[1].padStart(2, '0');
-            dateStr = `${y}-${m}-${d}`;
-            yearStr = y;
+    function processArrayBufferWorkbook(buffer, fileName) {
+      const overlay = document.getElementById('loading-overlay');
+      const title = document.getElementById('loading-title');
+      const bar = document.getElementById('loading-bar');
+      const percent = document.getElementById('loading-percent');
+      const step = document.getElementById('loading-step');
+
+      overlay.classList.remove('hidden');
+      title.innerText = `正在解析: ${fileName}`;
+      bar.style.width = '35%';
+      percent.innerText = '35%';
+      step.innerText = '正在读取各工作表数据...';
+
+      setTimeout(() => {
+        try {
+          const wb = XLSX.read(buffer, { type: 'array', dense: true });
+          STORE.products.clear();
+          STORE.codeToUnified.clear();
+          STORE.salesList = [];
+          STORE.stockMap.clear();
+          STORE.outMap.clear();
+          STORE.storeMapping.clear();
+          STORE.stockColorsByArticle.clear();
+          STORE.categories.clear();
+          STORE.stores.clear();
+          STORE.statuses.clear();
+          STORE.seasons.clear();
+          STORE.years.clear();
+          CACHED_AGG_ITEMS = null;
+
+          const findSheet = (kws) => {
+            const name = wb.SheetNames.find(n => kws.some(k => n.toLowerCase().includes(k.toLowerCase())));
+            return name ? wb.Sheets[name] : null;
+          };
+
+          const sAux = findSheet(['辅助', '映射', 'mapping']);
+          if (sAux) {
+            const rows = XLSX.utils.sheet_to_json(sAux, { defval: '' });
+            rows.forEach(r => {
+              const st = String(r['店铺'] || '').trim();
+              const stClass = String(r['店铺归类'] || '').trim();
+              if (st && stClass) STORE.storeMapping.set(st, stClass);
+            });
           }
-        } else if (s.length === 8 && /^\d{8}$/.test(s)) {
-          const y = s.substring(0, 4);
-          const m = s.substring(4, 6);
-          const d = s.substring(6, 8);
-          dateStr = `${y}-${m}-${d}`;
-          yearStr = y;
-        } else {
-          dateStr = s;
-          yearStr = s.substring(0, 4) || '';
-        }
-      }
 
-      const result = { dateStr: internStr(dateStr), yearStr: internStr(yearStr) };
-      if (DATE_PARSE_CACHE.size < 8000) DATE_PARSE_CACHE.set(raw, result);
-      return result;
-    }
-
-    function getSheetDenseRows(sheet) {
-      if (!sheet) return null;
-      if (Array.isArray(sheet)) return sheet;
-      if (Array.isArray(sheet['!data'])) return sheet['!data'];
-      return null;
-    }
-
-    function getCellDirect(sheet, r, c) {
-      if (!sheet || c < 0 || r < 0) return undefined;
-      const denseRows = getSheetDenseRows(sheet);
-      if (denseRows) {
-        const row = denseRows[r];
-        if (!row) return undefined;
-        return extractCellRaw(row[c]);
-      }
-      const addr = XLSX.utils.encode_cell({ r, c });
-      return extractCellRaw(sheet[addr]);
-    }
-
-    function cleanHeaderStr(str) {
-      if (str === undefined || str === null) return '';
-      return String(str)
-        .replace(/[\uFEFF\u200B\u00A0\s_\r\n\t]/g, '')
-        .replace(/[(（\[【].*?[)）\]】]/g, '')
-        .trim()
-        .toLowerCase();
-    }
-
-    function getSheetHeaderMeta(sheet, candidateColumns) {
-      if (!sheet) return null;
-      const denseRows = getSheetDenseRows(sheet);
-      const range = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']) : null;
-      const totalRows = denseRows ? denseRows.length : (range ? range.e.r + 1 : 0);
-      if (totalRows <= 0) return null;
-
-      const scanRows = Math.min(25, totalRows);
-      let bestHeaderRowIdx = 0;
-      let maxMatchScore = -1;
-
-      for (let r = 0; r < scanRows; r++) {
-        let maxC = 35;
-        if (denseRows && denseRows[r]) maxC = Math.max(maxC, denseRows[r].length);
-        else if (range) maxC = Math.max(maxC, range.e.c + 1);
-
-        let score = 0;
-        for (let c = 0; c < maxC; c++) {
-          const text = cleanHeaderStr(getCellDirect(sheet, r, c));
-          if (!text) continue;
-          for (const field in candidateColumns) {
-            if (candidateColumns[field].some(kw => text.includes(cleanHeaderStr(kw)))) {
-              score++;
-              break;
-            }
+          const sProd = findSheet(['商品资料', '商品', '资料', 'product']);
+          if (sProd) {
+            const rows = XLSX.utils.sheet_to_json(sProd, { defval: '' });
+            rows.forEach(r => {
+              const orig = cleanCode(r['货号']);
+              const uCode = cleanCode(r['统一货号'] || orig);
+              if (!uCode) return;
+              if (orig) STORE.codeToUnified.set(orig, uCode);
+              STORE.codeToUnified.set(uCode, uCode);
+              const pObj = {
+                unifiedCode: uCode,
+                originalCode: orig || uCode,
+                imgUrl: String(r['图片链接'] || r['图片'] || `https://placehold.co/120x120/f8fafc/64748b?text=${uCode}`).trim(),
+                year: String(r['年份'] || '').trim(),
+                season: String(r['季节'] || '').trim(),
+                cat2: String(r['二级类目'] || '').trim(),
+                cat4: String(r['四级类目'] || r['商品类目'] || '').trim(),
+                status: String(r['货品状态'] || r['新旧款'] || '').trim(),
+                isSame: String(r['是否同款'] || '').trim()
+              };
+              STORE.products.set(uCode, pObj);
+              if (pObj.cat4) STORE.categories.add(pObj.cat4);
+              if (pObj.status) STORE.statuses.add(pObj.status);
+              if (pObj.season) STORE.seasons.add(pObj.season);
+              if (pObj.year) STORE.years.add(pObj.year);
+            });
           }
-        }
-        if (score > maxMatchScore) {
-          maxMatchScore = score;
-          bestHeaderRowIdx = r;
-        }
-      }
 
-      let colLimit = 40;
-      if (denseRows && denseRows[bestHeaderRowIdx]) colLimit = Math.max(colLimit, denseRows[bestHeaderRowIdx].length);
-      else if (range) colLimit = Math.max(colLimit, range.e.c + 1);
-
-      const headers = [];
-      for (let c = 0; c < colLimit; c++) {
-        const val = getCellDirect(sheet, bestHeaderRowIdx, c);
-        headers.push({
-          col: c,
-          text: cleanHeaderStr(val),
-          rawText: String(val || '').trim()
-        });
-      }
-
-      const colMap = {};
-      for (const field in candidateColumns) {
-        colMap[field] = -1;
-        const keywords = candidateColumns[field];
-
-        for (const kw of keywords) {
-          const cleanKw = cleanHeaderStr(kw);
-          const found = headers.find(h => h.text === cleanKw);
-          if (found) { colMap[field] = found.col; break; }
-        }
-
-        if (colMap[field] === -1) {
-          for (const kw of keywords) {
-            const cleanKw = cleanHeaderStr(kw);
-            const found = headers.find(h => {
-              const t = h.text;
-              if (!t) return false;
-              if (field === 'uCode' && cleanKw.includes('统一') && !t.includes('统一')) return false;
-              if (field === 'storeClass' && cleanKw.includes('归类') && !t.includes('归类')) return false;
-              if (field === 'sales') {
-                if (t.includes('退') || t.includes('额') || t.includes('率') || t.includes('比')) return false;
-                if (t === '销量' || (t.includes('销') && t.includes('量'))) return true;
-                if (cleanKw === '数量' && t.includes('数量') && !t.includes('退')) return true;
-                return false;
+          const sStock = findSheet(['库存数据', '库存', 'stock']);
+          if (sStock) {
+            const rows = XLSX.utils.sheet_to_json(sStock, { defval: '' });
+            rows.forEach(r => {
+              const rawCode = cleanCode(r['统一货号'] || r['货号']);
+              const uCode = STORE.codeToUnified.get(rawCode) || rawCode;
+              if (!uCode) return;
+              const color = String(r['颜色'] || '标准色').trim();
+              const size = cleanSize(r['尺码'] || '均码');
+              const inStock = parseSafeNumber(r['在仓库存'] !== undefined ? r['在仓库存'] : r['现库存']);
+              const inTransit = parseSafeNumber(r['在途库存'] !== undefined ? r['在途库存'] : r['未出']);
+              const key = `${uCode}||${color}||${size}`;
+              const exist = STORE.stockMap.get(key);
+              if (exist) {
+                exist.inStock += inStock;
+                exist.inTransit += inTransit;
+              } else {
+                STORE.stockMap.set(key, { inStock, inTransit });
               }
-              if (field === 'inStock' && (t.includes('在途') || t.includes('未出') || t.includes('缺货'))) return false;
-              if (field === 'inTransit' && (t.includes('在仓') || t.includes('现库存') || t.includes('缺货'))) return false;
-              return t.includes(cleanKw);
-            });
-            if (found) { colMap[field] = found.col; break; }
-          }
-        }
-      }
-
-      return {
-        headerRow: bestHeaderRowIdx,
-        endRow: Math.max(totalRows - 1, bestHeaderRowIdx),
-        colMap,
-        headers
-      };
-    }
-
-    function parseHelperSheet(sheet) {
-      if (!sheet) return;
-      const meta = getSheetHeaderMeta(sheet, {
-        store: ['店铺', '店铺名称', '网店'],
-        storeClass: ['店铺归类', '归类', '渠道归类', '平台归类']
-      });
-      if (!meta || meta.colMap.store === -1 || meta.colMap.storeClass === -1) return;
-      const { headerRow, endRow, colMap } = meta;
-      for (let r = headerRow + 1; r <= endRow; r++) {
-        const st = internStr(getCellDirect(sheet, r, colMap.store));
-        const stClass = internStr(getCellDirect(sheet, r, colMap.storeClass));
-        if (st && stClass) STORE.storeMapping.set(st, stClass);
-      }
-    }
-
-    function parseProductSheet(sheet) {
-      if (!sheet) return;
-      const meta = getSheetHeaderMeta(sheet, {
-        uCode: ['统一货号', '统一编码', '货号'],
-        origCode: ['货号', '商品货号'],
-        imgUrl: ['图片链接', '图片', '主图'],
-        year: ['年份'],
-        season: ['季节'],
-        cat2: ['二级类目'],
-        cat4: ['四级类目', '商品类目', '类目'],
-        status: ['货品状态', '新旧款', '状态'],
-        isSame: ['是否同款']
-      });
-      if (!meta) return;
-
-      const { headerRow, endRow, colMap } = meta;
-      for (let r = headerRow + 1; r <= endRow; r++) {
-        const origCode = cleanCode(getCellDirect(sheet, r, colMap.origCode));
-        const uCode = cleanCode(getCellDirect(sheet, r, colMap.uCode)) || origCode;
-        if (!uCode) continue;
-
-        if (origCode) STORE.origToUnifiedMap.set(origCode, uCode);
-
-        const pObj = {
-          unifiedCode: uCode,
-          originalCode: origCode || uCode,
-          imgUrl: String(getCellDirect(sheet, r, colMap.imgUrl) || `https://placehold.co/120x120/f8fafc/64748b?text=${uCode}`).trim(),
-          year: internStr(getCellDirect(sheet, r, colMap.year) || ''),
-          season: internStr(getCellDirect(sheet, r, colMap.season) || ''),
-          cat2: internStr(getCellDirect(sheet, r, colMap.cat2) || ''),
-          cat4: internStr(getCellDirect(sheet, r, colMap.cat4) || ''),
-          status: internStr(getCellDirect(sheet, r, colMap.status) || ''),
-          isSame: internStr(getCellDirect(sheet, r, colMap.isSame) || '')
-        };
-        STORE.products.set(uCode, pObj);
-
-        if (pObj.cat4) STORE.categories.add(pObj.cat4);
-        if (pObj.status) STORE.statuses.add(pObj.status);
-        if (pObj.season) STORE.seasons.add(pObj.season);
-        if (pObj.year) STORE.years.add(pObj.year);
-      }
-    }
-
-    function parseStockSheet(sheet) {
-      if (!sheet) return;
-      const meta = getSheetHeaderMeta(sheet, {
-        uCode: ['统一货号', '统一编码'],
-        origCode: ['货号'],
-        color: ['颜色'],
-        size: ['尺码', '规格', '码数'],
-        inStock: ['在仓库存', '现库存', '在仓'],
-        inTransit: ['在途库存', '在途', '未出']
-      });
-      if (!meta) return;
-
-      const { headerRow, endRow, colMap } = meta;
-      for (let r = headerRow + 1; r <= endRow; r++) {
-        let uCode = cleanCode(getCellDirect(sheet, r, colMap.uCode));
-        if (!uCode && colMap.origCode !== -1) {
-          const orig = cleanCode(getCellDirect(sheet, r, colMap.origCode));
-          uCode = STORE.origToUnifiedMap.get(orig) || orig;
-        }
-        if (!uCode) continue;
-
-        const color = internStr(getCellDirect(sheet, r, colMap.color) || '标准色');
-        const size = cleanSize(getCellDirect(sheet, r, colMap.size) || '均码');
-        const inStock = parseSafeNumber(getCellDirect(sheet, r, colMap.inStock));
-        const inTransit = parseSafeNumber(getCellDirect(sheet, r, colMap.inTransit));
-
-        const key = `${uCode}||${color}||${size}`;
-        const exist = STORE.stockMap.get(key);
-        if (exist) {
-          exist.inStock += inStock;
-          exist.inTransit += inTransit;
-        } else {
-          STORE.stockMap.set(key, { inStock, inTransit });
-        }
-        registerArticleColor(uCode, color);
-
-        if (size && !STORE.availableSizes.includes(size)) {
-          STORE.availableSizes.push(size);
-        }
-      }
-    }
-
-    function parseOutSheet(sheet) {
-      if (!sheet) return;
-      const meta = getSheetHeaderMeta(sheet, {
-        uCode: ['统一货号', '统一编码'],
-        origCode: ['货号'],
-        color: ['颜色'],
-        size: ['尺码', '规格', '码数'],
-        outQty: ['缺货数量', '缺货数', '缺货量', '缺货']
-      });
-      if (!meta) return;
-
-      const { headerRow, endRow, colMap } = meta;
-      for (let r = headerRow + 1; r <= endRow; r++) {
-        let uCode = cleanCode(getCellDirect(sheet, r, colMap.uCode));
-        if (!uCode && colMap.origCode !== -1) {
-          const orig = cleanCode(getCellDirect(sheet, r, colMap.origCode));
-          uCode = STORE.origToUnifiedMap.get(orig) || orig;
-        }
-        if (!uCode) continue;
-
-        const color = internStr(getCellDirect(sheet, r, colMap.color) || '标准色');
-        const size = cleanSize(getCellDirect(sheet, r, colMap.size) || '均码');
-        const outQty = parseSafeNumber(getCellDirect(sheet, r, colMap.outQty));
-
-        const key = `${uCode}||${color}||${size}`;
-        STORE.outMap.set(key, (STORE.outMap.get(key) || 0) + outQty);
-        registerArticleColor(uCode, color);
-      }
-    }
-
-    function findTargetSheetName(allNames, keywords) {
-      for (const kw of keywords) {
-        const found = allNames.find(n => n.trim().toLowerCase().includes(kw.toLowerCase()));
-        if (found) return found;
-      }
-      return null;
-    }
-
-    function processLargeWorkbook(buffer, callbacks) {
-      STORE.products.clear();
-      STORE.origToUnifiedMap.clear();
-      STORE.salesList = [];
-      STORE.stockMap.clear();
-      STORE.outMap.clear();
-      STORE.storeMapping.clear();
-      STORE.stockColorsByArticle.clear();
-      STORE.categories.clear();
-      STORE.stores.clear();
-      STORE.statuses.clear();
-      STORE.seasons.clear();
-      STORE.years.clear();
-      CACHED_AGG_ITEMS = null;
-
-      const minimalOptions = {
-        type: 'array',
-        dense: true,
-        cellDates: false,
-        cellStyles: false,
-        cellHTML: false,
-        cellFormula: false,
-        cellText: false
-      };
-
-      let wb;
-      try {
-        wb = XLSX.read(buffer, minimalOptions);
-      } catch (e) {
-        callbacks.onError('无法识别工作簿格式，请确认是否为有效的 .xlsx / .xls 文件');
-        return;
-      }
-
-      const allNames = wb.SheetNames || [];
-      if (allNames.length === 0) {
-        callbacks.onError('工作簿内未包含任何有效工作表');
-        return;
-      }
-
-      const sHelperName = findTargetSheetName(allNames, ['辅助表', '辅助', '对照', '映射', 'mapping']);
-      const sProdName = findTargetSheetName(allNames, ['商品资料', '商品', '资料', 'product']);
-      let sSalesName = findTargetSheetName(allNames, ['销售数据', '销售', '流水', 'sales']);
-      const sStockName = findTargetSheetName(allNames, ['库存数据', '库存', '在库', 'stock']);
-      const sOutName = findTargetSheetName(allNames, ['缺货数据', '缺货', 'outstock']);
-
-      callbacks.onProgress(25, '正在读取辅助表与商品资料表...');
-      if (sHelperName) parseHelperSheet(wb.Sheets[sHelperName]);
-      if (sProdName) parseProductSheet(wb.Sheets[sProdName]);
-
-      callbacks.onProgress(35, '正在读取库存与缺货数据表...');
-      if (sStockName) parseStockSheet(wb.Sheets[sStockName]);
-      if (sOutName) parseOutSheet(wb.Sheets[sOutName]);
-
-      // 若未按名称匹配到销售表，则自动扫描含“销量”表头的工作表
-      if (!sSalesName) {
-        for (const name of allNames) {
-          const testMeta = getSheetHeaderMeta(wb.Sheets[name], {
-            uCode: ['统一货号', '货号'],
-            sales: ['销量', '销售数量', '数量']
-          });
-          if (testMeta && testMeta.colMap.sales !== -1 && testMeta.colMap.uCode !== -1) {
-            sSalesName = name;
-            break;
-          }
-        }
-      }
-
-      if (!sSalesName) {
-        callbacks.onError('未找到销售数据表，请确认工作簿内包含销售数据工作表');
-        return;
-      }
-
-      const sheetSales = wb.Sheets[sSalesName];
-      const salesMeta = getSheetHeaderMeta(sheetSales, {
-        uCode: ['统一货号', '统一编码'],
-        origCode: ['货号', '商品货号'],
-        color: ['颜色'],
-        size: ['尺码', '规格', '码数'],
-        store: ['店铺', '店铺名称'],
-        storeClass: ['店铺归类', '店铺分类', '归类', '渠道', '平台'],
-        date: ['日期', '销售日期', '成交时间', '时间'],
-        sales: ['销量', '销售量', '销售数量', '实际销量', '实销', '净销量', '销售件数', '数量']
-      });
-
-      if (!salesMeta || salesMeta.colMap.sales === -1 || (salesMeta.colMap.uCode === -1 && salesMeta.colMap.origCode === -1)) {
-        const detectedList = salesMeta && salesMeta.headers ? salesMeta.headers.map(h => h.rawText).filter(Boolean).join(', ') : '无';
-        callbacks.onError(`销售数据表未识别到必要字段（货号/销量）。当前识别到的表头为: [${detectedList}]`);
-        return;
-      }
-
-      const { headerRow, endRow, colMap } = salesMeta;
-      const totalSalesRows = Math.max(1, endRow - headerRow);
-      const BATCH_SIZE = 30000;
-      let currentR = headerRow + 1;
-
-      let minDate = '';
-      let maxDate = '';
-      const preAggMap = new Map();
-      const denseRows = getSheetDenseRows(sheetSales);
-
-      function processBatch() {
-        const batchEndR = Math.min(currentR + BATCH_SIZE, endRow);
-
-        for (let r = currentR; r <= batchEndR; r++) {
-          let uCode = '';
-          let origCode = '';
-          let color = '标准色';
-          let size = '均码';
-          let storeName = '';
-          let storeClass = '';
-          let rawDate = null;
-          let rawSales = 0;
-
-          if (denseRows) {
-            const row = denseRows[r];
-            if (!row) continue;
-            if (colMap.uCode !== -1) uCode = cleanCode(extractCellRaw(row[colMap.uCode]));
-            if (colMap.origCode !== -1) origCode = cleanCode(extractCellRaw(row[colMap.origCode]));
-            if (!uCode && origCode) uCode = STORE.origToUnifiedMap.get(origCode) || origCode;
-            if (!uCode) { denseRows[r] = null; continue; }
-
-            color = internStr(extractCellRaw(row[colMap.color]) || '标准色');
-            size = cleanSize(extractCellRaw(row[colMap.size]) || '均码');
-            if (colMap.store !== -1) storeName = internStr(extractCellRaw(row[colMap.store]) || '');
-            if (colMap.storeClass !== -1) storeClass = internStr(extractCellRaw(row[colMap.storeClass]) || '');
-            rawDate = colMap.date !== -1 ? extractCellRaw(row[colMap.date]) : null;
-            rawSales = extractCellRaw(row[colMap.sales]);
-            denseRows[r] = null;
-          } else {
-            if (colMap.uCode !== -1) uCode = cleanCode(getCellDirect(sheetSales, r, colMap.uCode));
-            if (colMap.origCode !== -1) origCode = cleanCode(getCellDirect(sheetSales, r, colMap.origCode));
-            if (!uCode && origCode) uCode = STORE.origToUnifiedMap.get(origCode) || origCode;
-            if (!uCode) continue;
-
-            color = internStr(getCellDirect(sheetSales, r, colMap.color) || '标准色');
-            size = cleanSize(getCellDirect(sheetSales, r, colMap.size) || '均码');
-            if (colMap.store !== -1) storeName = internStr(getCellDirect(sheetSales, r, colMap.store) || '');
-            if (colMap.storeClass !== -1) storeClass = internStr(getCellDirect(sheetSales, r, colMap.storeClass) || '');
-            rawDate = colMap.date !== -1 ? getCellDirect(sheetSales, r, colMap.date) : null;
-            rawSales = getCellDirect(sheetSales, r, colMap.sales);
-          }
-
-          if (!storeClass && storeName) {
-            storeClass = STORE.storeMapping.get(storeName) || storeName;
-          }
-          if (!storeClass) storeClass = '全渠道';
-
-          const { dateStr, yearStr } = parseSafeDate(rawDate);
-          if (dateStr) {
-            if (!minDate || dateStr < minDate) minDate = dateStr;
-            if (!maxDate || dateStr > maxDate) maxDate = dateStr;
-          }
-
-          const sales = parseSafeNumber(rawSales);
-          const aggKey = `${uCode}\u0001${color}\u0001${size}\u0001${storeClass}\u0001${dateStr}`;
-          const rec = preAggMap.get(aggKey);
-          if (rec) {
-            rec.sales += sales;
-          } else {
-            preAggMap.set(aggKey, {
-              uCode,
-              color,
-              size,
-              storeClass,
-              dateStr,
-              yearStr,
-              sales
+              registerArticleColor(uCode, color);
+              if (size && !STORE.availableSizes.includes(size)) STORE.availableSizes.push(size);
             });
           }
 
-          if (size && !STORE.availableSizes.includes(size)) {
-            STORE.availableSizes.push(size);
-          }
-        }
-
-        const processed = batchEndR - headerRow;
-        const pct = Math.min(95, Math.round(45 + (processed / totalSalesRows) * 50));
-        callbacks.onProgress(pct, `正在流式解析销售流水: ${processed.toLocaleString()} / ${totalSalesRows.toLocaleString()} 行 (${pct}%)`);
-
-        currentR = batchEndR + 1;
-        if (currentR <= endRow) {
-          setTimeout(processBatch, 0);
-        } else {
-          wb = null;
-          STORE.salesList = Array.from(preAggMap.values());
-          preAggMap.clear();
-          STORE.detectedMinDate = minDate;
-          STORE.detectedMaxDate = maxDate;
-
-          STORE.salesList.forEach(s => {
-            if (!STORE.products.has(s.uCode)) {
-              STORE.products.set(s.uCode, {
-                unifiedCode: s.uCode,
-                originalCode: s.uCode,
-                imgUrl: `https://placehold.co/120x120/f8fafc/64748b?text=${s.uCode}`,
-                year: s.yearStr || '2026',
-                season: '四季',
-                cat2: '鞋类',
-                cat4: '休闲鞋',
-                status: '正常在售',
-                isSame: '是'
-              });
-            }
-          });
-
-          if (minDate && maxDate) {
-            FILTERS.dateStart = minDate;
-            FILTERS.dateEnd = maxDate;
-            const elStart = document.getElementById('filter-date-start');
-            const elEnd = document.getElementById('filter-date-end');
-            if (elStart) elStart.value = minDate;
-            if (elEnd) elEnd.value = maxDate;
+          const sOut = findSheet(['缺货数据', '缺货', 'outstock']);
+          if (sOut) {
+            const rows = XLSX.utils.sheet_to_json(sOut, { defval: '' });
+            rows.forEach(r => {
+              const rawCode = cleanCode(r['统一货号'] || r['货号']);
+              const uCode = STORE.codeToUnified.get(rawCode) || rawCode;
+              if (!uCode) return;
+              const color = String(r['颜色'] || '标准色').trim();
+              const size = cleanSize(r['尺码'] || '均码');
+              const outQty = parseSafeNumber(r['缺货数量'] !== undefined ? r['缺货数量'] : r['缺货']);
+              const key = `${uCode}||${color}||${size}`;
+              STORE.outMap.set(key, (STORE.outMap.get(key) || 0) + outQty);
+              registerArticleColor(uCode, color);
+            });
           }
 
+          const sSales = findSheet(['销售数据', '销售', '流水', 'sales']) || wb.Sheets[wb.SheetNames[0]];
+          let minD = '';
+          let maxD = '';
+          if (sSales) {
+            const rows = XLSX.utils.sheet_to_json(sSales, { defval: '' });
+            rows.forEach(r => {
+              const rawCode = cleanCode(r['统一货号'] || r['货号']);
+              const uCode = STORE.codeToUnified.get(rawCode) || rawCode;
+              if (!uCode) return;
+              const color = String(r['颜色'] || '标准色').trim();
+              const size = cleanSize(r['尺码'] || '均码');
+              const rawStore = String(r['店铺'] || '').trim();
+              const storeClass = String(r['店铺归类'] || STORE.storeMapping.get(rawStore) || rawStore || '全渠道').trim();
+              const { dateStr, yearStr } = parseSafeDate(r['日期'] || r['销售日期']);
+              const sales = parseSafeNumber(r['销量'] !== undefined ? r['销量'] : r['销售数量']);
+
+              if (dateStr) {
+                if (!minD || dateStr < minD) minD = dateStr;
+                if (!maxD || dateStr > maxD) maxD = dateStr;
+              }
+              STORE.salesList.push({ uCode, color, size, storeClass, dateStr, yearStr, sales });
+              if (!STORE.products.has(uCode)) {
+                STORE.products.set(uCode, {
+                  unifiedCode: uCode,
+                  originalCode: uCode,
+                  imgUrl: `https://placehold.co/120x120/f8fafc/64748b?text=${uCode}`,
+                  year: yearStr || '2026',
+                  season: '四季',
+                  cat2: '鞋类',
+                  cat4: '未分类',
+                  status: '正常在售',
+                  isSame: '是'
+                });
+              }
+              if (size && !STORE.availableSizes.includes(size)) STORE.availableSizes.push(size);
+            });
+          }
+
+          if (minD && maxD) {
+            STORE.detectedMinDate = minD;
+            STORE.detectedMaxDate = maxD;
+            FILTERS.dateStart = minD;
+            FILTERS.dateEnd = maxD;
+            document.getElementById('filter-date-start').value = minD;
+            document.getElementById('filter-date-end').value = maxD;
+          }
+
+          STORE.availableSizes.sort((a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0));
           STORE.expandedArticles.clear();
           Array.from(STORE.products.keys()).slice(0, 2).forEach(k => STORE.expandedArticles.add(k));
 
-          sortAvailableSizes();
           refreshSalesMetadata();
           updateDropdownOptions();
-
-          callbacks.onComplete({
-            salesCount: STORE.salesList.length,
-            productCount: STORE.products.size
-          });
+          FILTERS.currentPage = 1;
+          overlay.classList.add('hidden');
+          renderAll(true);
+          showToast(`解析成功！加载 ${STORE.salesList.length.toLocaleString()} 条销售数据，聚合 ${STORE.products.size} 款商品！`);
+        } catch (err) {
+          console.error(err);
+          overlay.classList.add('hidden');
+          showToast('解析文件失败，请检查文件格式', true);
         }
-      }
-
-      setTimeout(processBatch, 0);
+      }, 50);
     }
 
-    function sortAvailableSizes() {
-      STORE.availableSizes.sort((a, b) => {
-        const numA = parseFloat(a);
-        const numB = parseFloat(b);
-        if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-        return a.localeCompare(b);
-      });
-    }
+    window.downloadStandardTemplate = downloadStandardTemplate;
+    window.importBuiltInSample = importBuiltInSample;
+    window.handleModalFileSelect = handleModalFileSelect;
 
     /**
-     * 核心多维聚合计算引擎（含尺码预计断码测算与款式颜色下偏诊断）
+     * 多维核心聚合计算引擎
      */
     function computeAggregations() {
       let validArticles = Array.from(STORE.products.keys());
 
       if (FILTERS.articleCodes.length > 0) {
         const keywords = FILTERS.articleCodes;
-        validArticles = validArticles.filter(c => {
-          const p = STORE.products.get(c);
+        validArticles = validArticles.filter(code => {
+          const p = STORE.products.get(code);
           const orig = p && p.originalCode ? p.originalCode : '';
-          return keywords.some(kw => c.includes(kw) || orig.includes(kw));
+          return keywords.some(kw => code.includes(kw) || orig.includes(kw));
         });
       }
-
       if (FILTERS.category.length > 0) {
-        const catSet = new Set(FILTERS.category);
+        const set = new Set(FILTERS.category);
         validArticles = validArticles.filter(c => {
           const p = STORE.products.get(c);
-          return p && catSet.has(p.cat4);
+          return p && set.has(p.cat4);
         });
       }
-
       if (FILTERS.status.length > 0) {
-        const stSet = new Set(FILTERS.status);
+        const set = new Set(FILTERS.status);
         validArticles = validArticles.filter(c => {
           const p = STORE.products.get(c);
-          return p && stSet.has(p.status);
+          return p && set.has(p.status);
         });
       }
-
       if (FILTERS.season.length > 0) {
-        const seaSet = new Set(FILTERS.season);
+        const set = new Set(FILTERS.season);
         validArticles = validArticles.filter(c => {
           const p = STORE.products.get(c);
-          return p && seaSet.has(p.season);
+          return p && set.has(p.season);
         });
       }
 
@@ -2619,9 +2121,9 @@
         const yData = yearSalesAgg.get(uCode) || { totalYearSales: sAgg.totalSales, colorYearSales: new Map() };
 
         const allColorsSet = new Set(Array.from(sAgg.colors.keys()));
-        const stockColors = STORE.stockColorsByArticle.get(uCode);
-        if (stockColors) {
-          for (const c of stockColors) allColorsSet.add(c);
+        const indexedColors = STORE.stockColorsByArticle.get(uCode);
+        if (indexedColors) {
+          for (const col of indexedColors) allColorsSet.add(col);
         }
 
         const colorList = [];
@@ -2629,9 +2131,9 @@
         let itemTotalInTransit = 0;
         let itemTotalOut = 0;
         let itemTotalStock = 0;
-        const itemTotalSales = sAgg.totalSales;
-        const itemTotalMonthSales = sAgg.monthSales;
-        const itemTotalYearSales = yData.totalYearSales > 0 ? yData.totalYearSales : itemTotalSales;
+        let itemTotalSales = sAgg.totalSales;
+        let itemTotalMonthSales = sAgg.monthSales;
+        let itemTotalYearSales = yData.totalYearSales > 0 ? yData.totalYearSales : itemTotalSales;
 
         const itemSizesSales = new Map();
         const itemSizesMonthSales = new Map();
@@ -2649,6 +2151,7 @@
           let cInStock = 0;
           let cInTransit = 0;
           let cOut = 0;
+
           const sizeBreakdown = new Map();
 
           for (const size of STORE.availableSizes) {
@@ -2656,7 +2159,7 @@
             const sVal = STORE.stockMap.get(key) || { inStock: 0, inTransit: 0 };
             const oVal = STORE.outMap.get(key) || 0;
             const sizeSale = cSalesData.sizes.get(size) || 0;
-            const sizeMonthSale = cSalesData.monthSizes.get(size) || 0;
+            const sizeMonthSale = cSalesData.monthSizes ? (cSalesData.monthSizes.get(size) || 0) : 0;
             const sizeTotStock = sVal.inStock + sVal.inTransit - oVal;
 
             sizeBreakdown.set(size, {
@@ -2706,85 +2209,48 @@
 
         colorList.sort((a, b) => b.sales - a.sales);
 
-        const itemSellthroughRate = (itemTotalYearSales + itemTotalStock) > 0
-          ? (itemTotalYearSales / (itemTotalYearSales + itemTotalStock) * 100)
-          : 0;
-
-        // 1. 计算尺码预计断码预警摘要
-        const stockoutSummary = {
-          worstStatus: 'SAFE',
-          minDays: Infinity,
-          outNowCount: 0,
-          criticalCount: 0,
-          warningCount: 0,
-          watchCount: 0,
-          riskSizes: []
-        };
-        const statusPriority = { OUT_NOW: 4, CRITICAL: 3, WARNING: 2, WATCH: 1, SAFE: 0, NO_SALES: -1 };
+        // 统计尺码断码风险摘要
+        let outNowCount = 0;
+        let criticalCount = 0;
+        let warningCount = 0;
+        let watchCount = 0;
+        let worstStatus = 'SAFE';
+        const statusRank = { OUT_NOW: 4, CRITICAL: 3, WARNING: 2, WATCH: 1, SAFE: 0, SAFE_NO_SALE: 0, NONE: 0 };
 
         for (const sz of STORE.availableSizes) {
-          const szCurStock = itemSizesInStock.get(sz) || 0;
-          const szMonthSales = itemSizesMonthSales.get(sz) || 0;
-          const szTransit = itemSizesInTransit.get(sz) || 0;
-          const info = calcSizeStockoutInfo(szCurStock, szMonthSales, szTransit);
-          if (info.status === 'NO_SALES') continue;
-
-          if (info.days !== null && info.days < stockoutSummary.minDays) {
-            stockoutSummary.minDays = info.days;
-          }
-          if (statusPriority[info.status] > statusPriority[stockoutSummary.worstStatus]) {
-            stockoutSummary.worstStatus = info.status;
-          }
-          if (info.status === 'OUT_NOW') {
-            stockoutSummary.outNowCount++;
-            stockoutSummary.riskSizes.push({ size: sz, status: 'OUT_NOW', days: 0, inStock: szCurStock, monthSales: szMonthSales });
-          } else if (info.status === 'CRITICAL') {
-            stockoutSummary.criticalCount++;
-            stockoutSummary.riskSizes.push({ size: sz, status: 'CRITICAL', days: Math.round(info.days), inStock: szCurStock, monthSales: szMonthSales });
-          } else if (info.status === 'WARNING') {
-            stockoutSummary.warningCount++;
-            stockoutSummary.riskSizes.push({ size: sz, status: 'WARNING', days: Math.round(info.days), inStock: szCurStock, monthSales: szMonthSales });
-          } else if (info.status === 'WATCH') {
-            stockoutSummary.watchCount++;
+          const curSt = itemSizesInStock.get(sz) || 0;
+          const mSale = itemSizesMonthSales.get(sz) || 0;
+          const trSt = itemSizesInTransit.get(sz) || 0;
+          const info = calcSizeStockoutInfo(curSt, mSale, trSt);
+          if (info.status === 'OUT_NOW') outNowCount++;
+          else if (info.status === 'CRITICAL') criticalCount++;
+          else if (info.status === 'WARNING') warningCount++;
+          else if (info.status === 'WATCH') watchCount++;
+          if ((statusRank[info.status] || 0) > (statusRank[worstStatus] || 0)) {
+            worstStatus = info.status;
           }
         }
 
-        // 2. 计算款式颜色下偏诊断信息（基于各颜色的总库存库销差 = 总库存占比 - 销量占比）
-        const colorSkewInfo = {
-          isSkewed: false,
-          skewLevel: 'BALANCED',
-          maxAbsDiff: 0,
-          shortColors: [],
-          overColors: []
-        };
-
-        if (colorList.length > 1 && (itemTotalSales > 0 || itemTotalStock > 0)) {
+        // 统计款式颜色下偏诊断信息
+        const shortColors = [];
+        const overColors = [];
+        let maxAbsDiff = 0;
+        if (colorList.length > 1) {
           colorList.forEach(c => {
             const sPct = itemTotalSales > 0 ? (c.sales / itemTotalSales) * 100 : 0;
             const stPct = itemTotalStock > 0 ? (c.totalStock / itemTotalStock) * 100 : 0;
             const diff = stPct - sPct;
-            const absDiff = Math.abs(diff);
-            if (absDiff > colorSkewInfo.maxAbsDiff) {
-              colorSkewInfo.maxAbsDiff = absDiff;
-            }
-            if (diff <= -5.0) {
-              colorSkewInfo.shortColors.push({ color: c.color, diff, salesPct: sPct, stockPct: stPct });
-            } else if (diff >= 5.0) {
-              colorSkewInfo.overColors.push({ color: c.color, diff, salesPct: sPct, stockPct: stPct });
-            }
+            if (Math.abs(diff) > maxAbsDiff) maxAbsDiff = Math.abs(diff);
+            if (diff <= -5.0) shortColors.push({ color: c.color, diff });
+            else if (diff >= 5.0) overColors.push({ color: c.color, diff });
           });
-
-          colorSkewInfo.shortColors.sort((a, b) => a.diff - b.diff);
-          colorSkewInfo.overColors.sort((a, b) => b.diff - a.diff);
-
-          if (colorSkewInfo.maxAbsDiff >= 10.0) {
-            colorSkewInfo.isSkewed = true;
-            colorSkewInfo.skewLevel = 'SEVERE';
-          } else if (colorSkewInfo.maxAbsDiff >= 5.0) {
-            colorSkewInfo.isSkewed = true;
-            colorSkewInfo.skewLevel = 'MODERATE';
-          }
         }
+        const isSkewed = shortColors.length > 0 || overColors.length > 0;
+        const skewLevel = maxAbsDiff >= 10.0 ? 'SEVERE' : (isSkewed ? 'MODERATE' : 'BALANCED');
+
+        const itemSellthroughRate = (itemTotalYearSales + itemTotalStock) > 0
+          ? (itemTotalYearSales / (itemTotalYearSales + itemTotalStock) * 100)
+          : 0;
 
         finalItems.push({
           uCode,
@@ -2797,8 +2263,8 @@
           totalOut: itemTotalOut,
           monthSales: itemTotalMonthSales,
           sellthroughRate: itemSellthroughRate,
-          stockoutSummary,
-          colorSkewInfo,
+          stockoutSummary: { outNowCount, criticalCount, warningCount, watchCount, worstStatus },
+          colorSkewInfo: { isSkewed, skewLevel, maxAbsDiff, shortColors, overColors },
           itemSizes: {
             sales: itemSizesSales,
             monthSales: itemSizesMonthSales,
@@ -2818,142 +2284,50 @@
 
     function sortAggregatedItems(items, sortBy) {
       switch (sortBy) {
-        case 'sales_desc':
-          items.sort((a, b) => b.totalSales - a.totalSales);
-          break;
-        case 'sales_asc':
-          items.sort((a, b) => a.totalSales - b.totalSales);
-          break;
-        case 'stock_desc':
-          items.sort((a, b) => b.totalStock - a.totalStock);
-          break;
-        case 'stock_asc':
-          items.sort((a, b) => a.totalStock - b.totalStock);
-          break;
-        case 'out_desc':
-          items.sort((a, b) => b.totalOut - a.totalOut);
-          break;
-        case 'sellthrough_desc':
-          items.sort((a, b) => b.sellthroughRate - a.sellthroughRate);
-          break;
-        case 'sellthrough_asc':
-          items.sort((a, b) => a.sellthroughRate - b.sellthroughRate);
-          break;
-        case 'code_asc':
-          items.sort((a, b) => a.uCode.localeCompare(b.uCode));
-          break;
-        default:
-          items.sort((a, b) => b.totalSales - a.totalSales);
+        case 'sales_desc': items.sort((a, b) => b.totalSales - a.totalSales); break;
+        case 'sales_asc': items.sort((a, b) => a.totalSales - b.totalSales); break;
+        case 'stock_desc': items.sort((a, b) => b.totalStock - a.totalStock); break;
+        case 'stock_asc': items.sort((a, b) => a.totalStock - b.totalStock); break;
+        case 'out_desc': items.sort((a, b) => b.totalOut - a.totalOut); break;
+        case 'sellthrough_desc': items.sort((a, b) => b.sellthroughRate - a.sellthroughRate); break;
+        case 'sellthrough_asc': items.sort((a, b) => a.sellthroughRate - b.sellthroughRate); break;
+        case 'code_asc': items.sort((a, b) => a.uCode.localeCompare(b.uCode)); break;
+        default: items.sort((a, b) => b.totalSales - a.totalSales);
       }
-    }
-
-    function applySizeStockoutFilter(items) {
-      const f = FILTERS.sizeStockoutFilter;
-      if (!f || f === 'ALL') return items;
-      return items.filter(it => {
-        const so = it.stockoutSummary;
-        if (!so) return false;
-        if (f === 'RISK_ANY') return so.worstStatus === 'OUT_NOW' || so.worstStatus === 'CRITICAL' || so.worstStatus === 'WARNING';
-        if (f === 'OUT_NOW') return so.outNowCount > 0;
-        if (f === 'CRITICAL') return so.criticalCount > 0;
-        if (f === 'WARNING') return so.warningCount > 0;
-        if (f === 'WATCH') return so.watchCount > 0;
-        return true;
-      });
-    }
-
-    function applyColorShareSlicers(items) {
-      const hasSlicer = Object.values(SHARE_SLICERS).some(v => v !== 'ALL');
-      const skewFilter = FILTERS.colorSkewFilter || 'ALL';
-
-      const result = [];
-      for (const item of items) {
-        const sk = item.colorSkewInfo;
-        if (skewFilter === 'SKEWED' && (!sk || !sk.isSkewed)) continue;
-        if (skewFilter === 'SEVERE' && (!sk || sk.skewLevel !== 'SEVERE')) continue;
-        if (skewFilter === 'SHORT_SKEW' && (!sk || sk.shortColors.length === 0)) continue;
-        if (skewFilter === 'OVER_SKEW' && (!sk || sk.overColors.length === 0)) continue;
-        if (skewFilter === 'BALANCED' && sk && sk.isSkewed) continue;
-
-        if (!hasSlicer) {
-          result.push(item);
-          continue;
-        }
-
-        const matchedColors = item.colors.filter(c => {
-          const salesPct = item.totalSales > 0 ? (c.sales / item.totalSales) * 100 : 0;
-          const stockPct = item.totalStock > 0 ? (c.totalStock / item.totalStock) * 100 : 0;
-          const diff = stockPct - salesPct;
-          const hasSt = (c.yearSales + c.totalStock) > 0;
-          const stVal = hasSt ? (c.yearSales / (c.yearSales + c.totalStock)) * 100 : 0;
-          const ratioVal = c.monthSales > 0 ? (c.totalStock / c.monthSales) : null;
-          const seg = getClassification(hasSt ? stVal.toFixed(1) + '%' : '', ratioVal !== null ? ratioVal.toFixed(1) : '');
-
-          if (SHARE_SLICERS.salesShare === 'HIGH' && salesPct < 50) return false;
-          if (SHARE_SLICERS.salesShare === 'MID' && (salesPct < 20 || salesPct >= 50)) return false;
-          if (SHARE_SLICERS.salesShare === 'LOW' && salesPct >= 20) return false;
-
-          if (SHARE_SLICERS.diff === 'OVER' && diff <= 5) return false;
-          if (SHARE_SLICERS.diff === 'BAL' && (diff < -5 || diff > 5)) return false;
-          if (SHARE_SLICERS.diff === 'SHORT' && diff >= -5) return false;
-
-          if (SHARE_SLICERS.sellthrough === 'HIGH' && stVal < 60) return false;
-          if (SHARE_SLICERS.sellthrough === 'MID' && (stVal < 30 || stVal >= 60)) return false;
-          if (SHARE_SLICERS.sellthrough === 'LOW' && stVal >= 30) return false;
-
-          if (SHARE_SLICERS.ratio === 'FAST' && (ratioVal === null || ratioVal > 3.0)) return false;
-          if (SHARE_SLICERS.ratio === 'NORMAL' && (ratioVal === null || ratioVal <= 3.0 || ratioVal > 6.0)) return false;
-          if (SHARE_SLICERS.ratio === 'SLOW' && (ratioVal === null || ratioVal <= 6.0)) return false;
-
-          if (SHARE_SLICERS.segment !== 'ALL' && seg !== SHARE_SLICERS.segment) return false;
-
-          return true;
-        });
-
-        if (matchedColors.length > 0) {
-          result.push({
-            ...item,
-            colors: matchedColors
-          });
-        }
-      }
-      return result;
     }
 
     function renderAll(recompute = true) {
       const baseItems = (recompute || !CACHED_AGG_ITEMS) ? computeAggregations() : CACHED_AGG_ITEMS;
 
+      renderSizeStockoutWarningModule(baseItems);
+      renderColorSkewDiagnosticModule(baseItems);
+
+      const displayItems = FILTERS.activeTab === 'color-share'
+        ? applyColorShareSlicers(baseItems)
+        : applySizeStockoutFilter(baseItems);
+
       let sumSales = 0;
       let sumStock = 0;
       let sumOutStock = 0;
-      for (const it of baseItems) {
+      for (const it of displayItems) {
         sumSales += it.totalSales;
         sumStock += it.totalStock;
         sumOutStock += it.totalOut;
       }
-      document.getElementById('stat-articles').innerText = baseItems.length;
+      document.getElementById('stat-articles').innerText = displayItems.length;
       document.getElementById('stat-sales').innerText = sumSales > 0 ? sumSales.toLocaleString() : '0';
       document.getElementById('stat-stocks').innerText = sumStock > 0 ? sumStock.toLocaleString() : '0';
       document.getElementById('stat-outstocks').innerText = sumOutStock > 0 ? sumOutStock.toLocaleString() : '0';
       const avgSellthrough = (sumSales + sumStock) > 0 ? (sumSales / (sumSales + sumStock) * 100).toFixed(1) + '%' : '0.0%';
       document.getElementById('stat-sellthrough').innerText = avgSellthrough;
 
-      renderSizeStockoutWarningModule(baseItems);
-      renderColorSkewDiagnosticModule(baseItems);
-
-      const activeItems = FILTERS.activeTab === 'color-size'
-        ? applySizeStockoutFilter(baseItems)
-        : applyColorShareSlicers(baseItems);
-
-      const totalCount = activeItems.length;
+      const totalCount = displayItems.length;
       const totalPages = Math.max(1, Math.ceil(totalCount / FILTERS.pageSize));
       if (FILTERS.currentPage > totalPages) FILTERS.currentPage = totalPages;
-
       const startIndex = (FILTERS.currentPage - 1) * FILTERS.pageSize;
-      const pageItems = activeItems.slice(startIndex, startIndex + FILTERS.pageSize);
+      const pageItems = displayItems.slice(startIndex, startIndex + FILTERS.pageSize);
 
       updatePaginationControls(totalCount, totalPages, FILTERS.currentPage);
-
       if (FILTERS.activeTab === 'color-size') {
         renderColorSizeView(pageItems);
       } else {
@@ -3174,15 +2548,15 @@
     }
 
     /**
-     * 生成单个条目下的指标行 (含现库销占比差、总库销占比差、本月销量及预计断码预警)
+     * 生成单个条目下的指标行 (销量改为期间销量，本月销量双线琥珀蓝框选强调)
      */
     function createMetricRows(cfg) {
       const fragment = document.createDocumentFragment();
       const sizes = STORE.availableSizes;
 
       const metricDefs = [
-        { key: 'sales', label: '销量', isPct: false },
-        { key: 'monthSales', label: '本月销量', isPct: false },
+        { key: 'sales', label: '期间销量', isPct: false },
+        { key: 'monthSales', label: '本月销量', isPct: false, isMonthSalesHighlight: true },
         { key: 'inStock', label: '现库存', isPct: false },
         { key: 'inTransit', label: '未出', isPct: false },
         { key: 'out', label: '缺货数量', isPct: false, isWarning: true },
@@ -3226,7 +2600,7 @@
       metricDefs.forEach((metric, mIdx) => {
         const tr = document.createElement('tr');
         const isTopArticleDivider = cfg.isTotalGroup && mIdx === 0;
-        tr.className = `${cfg.isTotalGroup ? 'bg-gray-50/80 hover:bg-amber-50/20' : 'bg-white hover:bg-gray-50/60'} ${isTopArticleDivider ? 'article-divider-top' : ''}`;
+        tr.className = `${cfg.isTotalGroup ? 'bg-gray-50/80 hover:bg-amber-50/20' : 'bg-white hover:bg-gray-50/60'} ${isTopArticleDivider ? 'article-divider-top' : ''} ${metric.isMonthSalesHighlight ? 'month-sales-highlight-row' : ''}`;
 
         if (mIdx === 0) {
           if (cfg.isTotalGroup) {
@@ -3300,18 +2674,24 @@
         }
 
         const tdMetric = document.createElement('td');
-        tdMetric.className = `text-gray-700 font-medium ${cfg.isTotalGroup ? 'font-bold' : ''} ${metric.isWarning ? 'text-rose-600' : ''} ${metric.isInStockDiff ? 'text-indigo-700 bg-indigo-50/40' : ''} ${metric.isStockoutRow ? 'text-rose-700 bg-rose-50/50 font-bold' : ''} ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
+        tdMetric.className = `text-gray-700 font-medium ${cfg.isTotalGroup ? 'font-bold' : ''} ${metric.isWarning ? 'text-rose-600' : ''} ${metric.isInStockDiff ? 'text-indigo-700 bg-indigo-50/40' : ''} ${metric.isStockoutRow ? 'text-rose-700 bg-rose-50/50 font-bold' : ''} ${metric.isMonthSalesHighlight ? 'ms-box-cell ms-box-label' : ''} ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
         tdMetric.innerText = metric.label;
         tr.appendChild(tdMetric);
 
         sizes.forEach(sz => {
           const tdVal = document.createElement('td');
-          tdVal.className = `text-center font-mono ${cfg.isTotalGroup ? 'font-bold' : ''} ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
+          tdVal.className = `text-center font-mono ${cfg.isTotalGroup ? 'font-bold' : ''} ${metric.isMonthSalesHighlight ? 'ms-box-cell' : ''} ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
           const val = valuesMap[metric.key][sz];
 
           if (metric.isStockoutRow) {
             tdVal.className += ' bg-rose-50/20';
             tdVal.innerHTML = val ? val.cellHtml : '';
+            tr.appendChild(tdVal);
+            return;
+          }
+
+          if (metric.isMonthSalesHighlight) {
+            tdVal.innerHTML = val > 0 ? `<span class="ms-val-pill">${val.toLocaleString()}</span>` : '';
             tr.appendChild(tdVal);
             return;
           }
@@ -3324,6 +2704,7 @@
             tdVal.className += ' text-rose-600 font-semibold';
           }
 
+          // 现库销占比差异常(>2%或<-2%)突出底纹强调
           if (metric.isInStockDiff) {
             if (val > 2.0) {
               tdVal.className += ' bg-blue-100/90 text-blue-900 font-bold ring-1 ring-inset ring-blue-300';
@@ -3339,11 +2720,11 @@
         });
 
         const tdSum = document.createElement('td');
-        tdSum.className = `text-center px-3 font-mono font-bold ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
+        tdSum.className = `text-center px-3 font-mono font-bold ${metric.isMonthSalesHighlight ? 'ms-box-cell ms-box-sum' : ''} ${mIdx === 0 ? 'border-t ' + (cfg.isTotalGroup ? 'border-gray-300' : 'border-gray-200') : ''}`;
         if (metric.key === 'sales') {
           tdSum.innerText = cfg.salesTotal > 0 ? cfg.salesTotal.toLocaleString() : '';
         } else if (metric.key === 'monthSales') {
-          tdSum.innerText = (cfg.monthSalesTotal && cfg.monthSalesTotal > 0) ? cfg.monthSalesTotal.toLocaleString() : '';
+          tdSum.innerHTML = (cfg.monthSalesTotal && cfg.monthSalesTotal > 0) ? `<span class="ms-val-pill">${cfg.monthSalesTotal.toLocaleString()}</span>` : '';
         } else if (metric.key === 'inStock') {
           tdSum.innerText = cfg.inStockTotal > 0 ? cfg.inStockTotal.toLocaleString() : '';
         } else if (metric.key === 'inTransit') {
@@ -3465,46 +2846,55 @@
           tdColor.innerText = '总计';
           trTotal.appendChild(tdColor);
 
+          // 销量
           const tdSales = document.createElement('td');
           tdSales.className = 'text-center font-mono font-bold';
           tdSales.innerText = item.totalSales > 0 ? item.totalSales.toLocaleString() : '';
           trTotal.appendChild(tdSales);
 
+          // 现库存
           const tdInStock = document.createElement('td');
           tdInStock.className = 'text-center font-mono font-bold';
           tdInStock.innerText = item.totalInStock > 0 ? item.totalInStock.toLocaleString() : '';
           trTotal.appendChild(tdInStock);
 
+          // 未出(在途)
           const tdTransit = document.createElement('td');
           tdTransit.className = 'text-center font-mono font-bold';
           tdTransit.innerText = item.totalInTransit > 0 ? item.totalInTransit.toLocaleString() : '';
           trTotal.appendChild(tdTransit);
 
+          // 缺货数量
           const tdOutStock = document.createElement('td');
           tdOutStock.className = 'text-center font-mono font-bold text-rose-600';
           tdOutStock.innerText = item.totalOut > 0 ? item.totalOut.toLocaleString() : '';
           trTotal.appendChild(tdOutStock);
 
+          // 总库存
           const tdStock = document.createElement('td');
           tdStock.className = 'text-center font-mono font-bold';
           tdStock.innerText = item.totalStock > 0 ? item.totalStock.toLocaleString() : '';
           trTotal.appendChild(tdStock);
 
+          // 销量占比
           const tdSalesShare = document.createElement('td');
           tdSalesShare.className = 'text-center font-mono font-bold';
           tdSalesShare.innerText = item.totalSales > 0 ? '100.0%' : '';
           trTotal.appendChild(tdSalesShare);
 
+          // 现库存占比
           const tdInStockShare = document.createElement('td');
           tdInStockShare.className = 'text-center font-mono font-bold';
           tdInStockShare.innerText = item.totalInStock > 0 ? '100.0%' : '';
           trTotal.appendChild(tdInStockShare);
 
+          // 总库存占比
           const tdStockShare = document.createElement('td');
           tdStockShare.className = 'text-center font-mono font-bold';
           tdStockShare.innerText = item.totalStock > 0 ? '100.0%' : '';
           trTotal.appendChild(tdStockShare);
 
+          // 总库存库销差 (在整款总计行直观呈现该款是否发生颜色下偏)
           const tdDiff = document.createElement('td');
           tdDiff.className = 'text-center font-mono font-bold';
           if (sk && sk.isSkewed) {
@@ -3521,6 +2911,7 @@
           }
           trTotal.appendChild(tdDiff);
 
+          // 年售罄率 (低于30%底纹色突出强调)
           const hasTotalSellThrough = (item.totalYearSales + item.totalStock) > 0;
           const sellThroughTotalVal = hasTotalSellThrough
             ? (item.totalYearSales / (item.totalYearSales + item.totalStock) * 100)
@@ -3532,12 +2923,14 @@
           tdSellthrough.innerText = sellThroughTotal;
           trTotal.appendChild(tdSellthrough);
 
-          const ratioTotal = item.monthSales > 0 ? (item.totalStock / item.monthSales).toFixed(1) : '';
+          // 月存销比 (现库存 / 本月销量)
+          const ratioTotal = item.monthSales > 0 ? (item.totalInStock / item.monthSales).toFixed(1) : '';
           const tdRatio = document.createElement('td');
           tdRatio.className = 'text-center font-mono font-bold';
           tdRatio.innerText = ratioTotal;
           trTotal.appendChild(tdRatio);
 
+          // 划分 (低周转-低售罄底纹色突出强调)
           const segmentTotal = (item.totalSales > 0 || item.totalStock > 0) ? getClassification(sellThroughTotal, ratioTotal) : '';
           const tdSeg = document.createElement('td');
           const isLowSegTotal = segmentTotal === '低周转-低售罄';
@@ -3545,6 +2938,7 @@
           tdSeg.innerText = segmentTotal;
           trTotal.appendChild(tdSeg);
 
+          // 本月销量
           const tdMonthSales = document.createElement('td');
           tdMonthSales.className = 'text-center pr-4 font-mono font-bold';
           tdMonthSales.innerText = item.monthSales > 0 ? item.monthSales.toLocaleString() : '';
@@ -3553,6 +2947,7 @@
           tbody.appendChild(trTotal);
         }
 
+        // 颜色明细行
         item.colors.forEach((c, cIdx) => {
           const trColor = document.createElement('tr');
           const isFirstRowWithoutTotal = hideTotalRow && cIdx === 0;
@@ -3567,31 +2962,37 @@
           tdColName.innerText = c.color;
           trColor.appendChild(tdColName);
 
+          // 销量
           const tdColSales = document.createElement('td');
           tdColSales.className = 'text-center font-mono';
           tdColSales.innerText = c.sales > 0 ? c.sales.toLocaleString() : '';
           trColor.appendChild(tdColSales);
 
+          // 现库存
           const tdColInStock = document.createElement('td');
           tdColInStock.className = 'text-center font-mono';
           tdColInStock.innerText = c.inStock > 0 ? c.inStock.toLocaleString() : '';
           trColor.appendChild(tdColInStock);
 
+          // 未出(在途)
           const tdColTransit = document.createElement('td');
           tdColTransit.className = 'text-center font-mono';
           tdColTransit.innerText = c.inTransit > 0 ? c.inTransit.toLocaleString() : '';
           trColor.appendChild(tdColTransit);
 
+          // 缺货数量
           const tdColOut = document.createElement('td');
           tdColOut.className = 'text-center font-mono text-rose-600';
           tdColOut.innerText = c.out > 0 ? c.out.toLocaleString() : '';
           trColor.appendChild(tdColOut);
 
+          // 总库存
           const tdColStock = document.createElement('td');
           tdColStock.className = 'text-center font-mono';
           tdColStock.innerText = c.totalStock > 0 ? c.totalStock.toLocaleString() : '';
           trColor.appendChild(tdColStock);
 
+          // 销量占比
           const salesPctVal = item.totalSales > 0 ? (c.sales / item.totalSales) * 100 : 0;
           const tdColSalesShare = document.createElement('td');
           tdColSalesShare.className = 'text-center';
@@ -3609,6 +3010,7 @@
           }
           trColor.appendChild(tdColSalesShare);
 
+          // 现库存占比 (胶囊型占比条)
           const inStockPctVal = item.totalInStock > 0 ? (c.inStock / item.totalInStock) * 100 : 0;
           const tdColInStockShare = document.createElement('td');
           tdColInStockShare.className = 'text-center';
@@ -3626,6 +3028,7 @@
           }
           trColor.appendChild(tdColInStockShare);
 
+          // 总库存占比 (胶囊型占比条)
           const stockPctVal = item.totalStock > 0 ? (c.totalStock / item.totalStock) * 100 : 0;
           const tdColStockShare = document.createElement('td');
           tdColStockShare.className = 'text-center';
@@ -3643,6 +3046,7 @@
           }
           trColor.appendChild(tdColStockShare);
 
+          // 总库存库销差 (正负轴条形图 + 数值 + 颜色下偏方向标签)
           const diffVal = stockPctVal - salesPctVal;
           const tdColDiff = document.createElement('td');
           tdColDiff.className = 'text-center font-mono font-medium';
@@ -3675,6 +3079,7 @@
           `;
           trColor.appendChild(tdColDiff);
 
+          // 年售罄率 (低于30%底纹色突出强调)
           const hasCSellthrough = (c.yearSales + c.totalStock) > 0;
           const cSellthroughNum = hasCSellthrough
             ? (c.yearSales / (c.yearSales + c.totalStock) * 100)
@@ -3686,12 +3091,14 @@
           tdColSell.innerText = cSellthroughVal;
           trColor.appendChild(tdColSell);
 
-          const cRatioVal = c.monthSales > 0 ? (c.totalStock / c.monthSales).toFixed(1) : '';
+          // 月存销比 (现库存 / 本月销量)
+          const cRatioVal = c.monthSales > 0 ? (c.inStock / c.monthSales).toFixed(1) : '';
           const tdColRatio = document.createElement('td');
           tdColRatio.className = 'text-center font-mono';
           tdColRatio.innerText = cRatioVal;
           trColor.appendChild(tdColRatio);
 
+          // 划分 (低周转-低售罄底纹色突出强调)
           const cSeg = (c.sales > 0 || c.totalStock > 0) ? getClassification(cSellthroughVal, cRatioVal) : '';
           const tdColSeg = document.createElement('td');
           const isLowCSeg = cSeg === '低周转-低售罄';
@@ -3699,6 +3106,7 @@
           tdColSeg.innerText = cSeg;
           trColor.appendChild(tdColSeg);
 
+          // 本月销量
           const tdColMSales = document.createElement('td');
           tdColMSales.className = 'text-center pr-4 font-mono';
           tdColMSales.innerText = c.monthSales > 0 ? c.monthSales.toLocaleString() : '';
@@ -3726,6 +3134,9 @@
       return '低周转-低售罄';
     }
 
+    /**
+     * 树形展开与折叠控制 (复用缓存结果，秒级切换)
+     */
     function toggleArticle(uCode) {
       if (STORE.expandedArticles.has(uCode)) {
         STORE.expandedArticles.delete(uCode);
@@ -3756,6 +3167,9 @@
     window.previewImage = previewImage;
     window.closeImageModal = closeImageModal;
 
+    /**
+     * 水平横向「颜色尺码弹窗」核心渲染逻辑 (点击按颜色占比货号触发)
+     */
     function openArticleSizeModal(uCode) {
       const items = CACHED_AGG_ITEMS || computeAggregations();
       const targetItem = items.find(it => it.uCode === uCode);
@@ -3792,6 +3206,7 @@
 
     function renderArticleSizeModalContent(item) {
       const p = item.product || {};
+      // 仅统计有销量或有库存的尺码，过滤无销量且无库存的尺码
       const filteredSizes = STORE.availableSizes.filter(sz => {
         const sQty = item.itemSizes.sales.get(sz) || 0;
         const totStock = item.itemSizes.totalStock.get(sz) || 0;
@@ -3808,7 +3223,7 @@
       const stRate = (item.totalYearSales + item.totalStock) > 0
         ? (item.totalYearSales / (item.totalYearSales + item.totalStock) * 100).toFixed(1) + '%'
         : '0.0%';
-      const mRatio = item.monthSales > 0 ? (item.totalStock / item.monthSales).toFixed(1) : '-';
+      const mRatio = item.monthSales > 0 ? (item.totalInStock / item.monthSales).toFixed(1) : '-';
 
       document.getElementById('modal-asd-meta').innerHTML = `
         类目: <strong class="text-slate-700">${p.cat4 || '未分类'}</strong> |
@@ -3820,6 +3235,7 @@
         月存销比: <strong class="text-slate-800 font-mono">${mRatio}</strong>
       `;
 
+      // 1. 渲染上方水平尺码销量与尺码偏差卡片
       const cardsContainer = document.getElementById('modal-asd-size-cards');
       cardsContainer.innerHTML = '';
 
@@ -3873,6 +3289,7 @@
         cardsContainer.appendChild(card);
       });
 
+      // 2. 渲染下方水平横向颜色×尺码矩阵表
       const theadTr = document.getElementById('modal-asd-thead-tr');
       const tbody = document.getElementById('modal-asd-tbody');
       theadTr.innerHTML = `
@@ -3983,6 +3400,7 @@
         return frag;
       };
 
+      // 整款总计行组
       tbody.appendChild(buildGroupRows(
         '整款总计',
         true,
@@ -4000,6 +3418,7 @@
         })
       ));
 
+      // 各颜色明细行组
       item.colors.forEach(c => {
         tbody.appendChild(buildGroupRows(
           c.color,
@@ -4041,6 +3460,7 @@
       document.getElementById('modal-asc-daterange').innerText = `${startD || '不限'} 至 ${endD || '不限'}`;
       document.getElementById('modal-asc-monthdate').innerText = STORE.currentMonthLatestDate || '当月最新';
 
+      // 收集颜色库存映射
       const colorStockMap = new Map();
       const allColorsSet = new Set();
       targetItem.colors.forEach(c => {
@@ -4100,13 +3520,16 @@
         }
       }
 
+      // 若该款在筛选期内没有任何店铺销售记录，则回退展示全局店铺归类列
       if (storeSet.size === 0) {
         const fallbackStores = FILTERS.store.length > 0 ? FILTERS.store : Array.from(STORE.stores).filter(s => s !== '所有');
         fallbackStores.slice(0, 6).forEach(s => storeSet.add(s));
       }
 
+      // 店铺列按期间销量从高到低排列
       const storeList = Array.from(storeSet).sort((a, b) => (storePeriodTotals.get(b) || 0) - (storePeriodTotals.get(a) || 0));
 
+      // 构造颜色行汇总数组 (含缺货数量、现库存占比差、总库存占比差)
       const colorRows = Array.from(allColorsSet).map(color => {
         const st = colorStockMap.get(color) || { inStock: 0, inTransit: 0, out: 0, totalStock: 0 };
         const pSales = colorPeriodTotals.get(color) || 0;
@@ -4202,6 +3625,7 @@
       const sumTbody = document.getElementById('modal-asc-summary-tbody');
       if (!pivotThead || !pivotTbody || !sumTbody || !summary) return;
 
+      // 同步顶部排序控件状态
       const selEl = document.getElementById('modal-asc-sort-field');
       if (selEl) selEl.value = sortField;
       const dirIcon = document.getElementById('modal-asc-sort-icon');
@@ -4216,6 +3640,7 @@
         }
       }
 
+      // 按当前选定排序规则排列颜色
       const sortedColors = [...colorRows].sort((a, b) => {
         const valA = a[sortField];
         const valB = b[sortField];
@@ -4230,6 +3655,7 @@
 
       const colorCount = sortedColors.length;
 
+      // ==================== 1. 渲染上表 (表一：维度 × 颜色 × 各店铺归类列 + 总计) ====================
       pivotThead.innerHTML = `
         <tr>
           <th style="width:150px;">维度</th>
@@ -4244,6 +3670,7 @@
       if (colorCount === 0) {
         pivotHtml = `<tr><td colspan="${storeList.length + 3}" class="py-8 text-slate-400">暂无该货号的颜色与渠道数据</td></tr>`;
       } else {
+        // (1) 筛选期间销量 (销量为0不显示)
         sortedColors.forEach((cRow, idx) => {
           pivotHtml += `<tr>`;
           if (idx === 0) {
@@ -4257,6 +3684,7 @@
           pivotHtml += `<td class="font-mono biz-total-col">${cRow.periodSales > 0 ? cRow.periodSales.toLocaleString() : ''}</td>`;
           pivotHtml += `</tr>`;
         });
+        // 期间销量总计行
         pivotHtml += `<tr class="biz-summary-row">`;
         pivotHtml += `<td colspan="2">期间销量总计</td>`;
         storeList.forEach(st => {
@@ -4266,6 +3694,7 @@
         pivotHtml += `<td class="font-mono biz-total-col">${summary.grandPeriodSales > 0 ? summary.grandPeriodSales.toLocaleString() : ''}</td>`;
         pivotHtml += `</tr>`;
 
+        // (2) 筛选期间销量占比 (0.0%不显示)
         sortedColors.forEach((cRow, idx) => {
           pivotHtml += `<tr>`;
           if (idx === 0) {
@@ -4280,6 +3709,7 @@
           pivotHtml += `<td class="font-mono biz-total-col">${fmtPctBlankZero(cRow.periodSales, summary.grandPeriodSales)}</td>`;
           pivotHtml += `</tr>`;
         });
+        // 期间销量占比总计行
         pivotHtml += `<tr class="biz-summary-row">`;
         pivotHtml += `<td colspan="2">期间销量占比总计</td>`;
         storeList.forEach(st => {
@@ -4289,6 +3719,7 @@
         pivotHtml += `<td class="font-mono biz-total-col">${summary.grandPeriodSales > 0 ? '100.0%' : ''}</td>`;
         pivotHtml += `</tr>`;
 
+        // (3) 本月销量 (销量为0不显示)
         sortedColors.forEach((cRow, idx) => {
           pivotHtml += `<tr>`;
           if (idx === 0) {
@@ -4302,6 +3733,7 @@
           pivotHtml += `<td class="font-mono biz-total-col">${cRow.monthSales > 0 ? cRow.monthSales.toLocaleString() : ''}</td>`;
           pivotHtml += `</tr>`;
         });
+        // 本月销量总计行
         pivotHtml += `<tr class="biz-summary-row">`;
         pivotHtml += `<td colspan="2">总计</td>`;
         storeList.forEach(st => {
@@ -4311,6 +3743,7 @@
         pivotHtml += `<td class="font-mono biz-total-col">${summary.grandMonthSales > 0 ? summary.grandMonthSales.toLocaleString() : ''}</td>`;
         pivotHtml += `</tr>`;
 
+        // (4) 本月销量占比 (0.0%不显示)
         sortedColors.forEach((cRow, idx) => {
           pivotHtml += `<tr>`;
           if (idx === 0) {
@@ -4325,6 +3758,7 @@
           pivotHtml += `<td class="font-mono biz-total-col">${fmtPctBlankZero(cRow.monthSales, summary.grandMonthSales)}</td>`;
           pivotHtml += `</tr>`;
         });
+        // 本月销量占比总计行
         pivotHtml += `<tr class="biz-summary-row">`;
         pivotHtml += `<td colspan="2">本月销量占比总计</td>`;
         storeList.forEach(st => {
@@ -4337,6 +3771,7 @@
 
       pivotTbody.innerHTML = pivotHtml;
 
+      // ==================== 2. 渲染下表 (表二：分颜色库销核心指标汇总表) ====================
       let sumHtml = '';
       sortedColors.forEach(cRow => {
         sumHtml += `
@@ -4357,6 +3792,7 @@
         `;
       });
 
+      // 下表底部总计行
       sumHtml += `
         <tr class="biz-summary-row">
           <td>总计</td>
@@ -4404,6 +3840,9 @@
       document.getElementById('image-modal').classList.add('hidden');
     }
 
+    /**
+     * 悬停图片放大预览控制函数
+     */
     function showHoverImage(e, url, caption) {
       const box = document.getElementById('hover-image-preview');
       const img = document.getElementById('hover-img-tag');
@@ -4476,6 +3915,7 @@
       const labelEl = container.querySelector('.multi-select-label');
       const cleanList = list.filter(Boolean).sort();
 
+      // 保持当前已选中的合法值
       FILTERS[filterKey] = (FILTERS[filterKey] || []).filter(v => cleanList.includes(v));
 
       function updateLabel() {
@@ -4494,6 +3934,7 @@
 
       menu.innerHTML = '';
 
+      // 顶部快捷操作栏：全选(所有) / 清空
       const actionRow = document.createElement('div');
       actionRow.className = 'flex items-center justify-between px-3 py-1.5 border-b border-gray-100 text-[11px] text-gray-500';
       actionRow.innerHTML = `
@@ -4548,6 +3989,9 @@
       updateLabel();
     }
 
+    /**
+     * 载入50万行海量仿真演示数据
+     */
     function loadDemoData() {
       const overlay = document.getElementById('loading-overlay');
       const title = document.getElementById('loading-title');
@@ -4721,6 +4165,9 @@
       }, 100);
     }
 
+    /**
+     * 动态关联顶部筛选器与颜色占比切片器的水平横向 PDF 导出引擎
+     */
     function exportToLandscapePDF() {
       const baseItems = CACHED_AGG_ITEMS || computeAggregations();
       const isColorShareView = FILTERS.activeTab === 'color-share' || hasActiveShareSlicers();
@@ -4745,6 +4192,7 @@
       percent.innerText = '35%';
       step.innerText = '正在构建A4横向高分辨率排版文档';
 
+      // 构建筛选与切片摘要文本
       const filterDescParts = [];
       if (FILTERS.articleCodes.length > 0) filterDescParts.push(`货号匹配: ${FILTERS.articleCodes.join(',')}`);
       if (FILTERS.category.length > 0) filterDescParts.push(`类目: ${FILTERS.category.join(',')}`);
@@ -4770,6 +4218,7 @@
       const filterSummaryStr = filterDescParts.length > 0 ? filterDescParts.join(' | ') : '全量数据（未设置附加过滤切片）';
       const dateStamp = new Date().toISOString().substring(0, 10);
 
+      // 构建离屏横向 PDF 渲染容器
       const pdfWrap = document.createElement('div');
       pdfWrap.style.width = '1060px';
       pdfWrap.style.padding = '16px';
@@ -4786,7 +4235,7 @@
           const hasTotalSt = (it.totalYearSales + it.totalStock) > 0;
           const stTotalNum = hasTotalSt ? (it.totalYearSales / (it.totalYearSales + it.totalStock) * 100) : null;
           const stTotal = stTotalNum !== null ? stTotalNum.toFixed(1) + '%' : '';
-          const rTotal = it.monthSales > 0 ? (it.totalStock / it.monthSales).toFixed(1) : '';
+          const rTotal = it.monthSales > 0 ? (it.totalInStock / it.monthSales).toFixed(1) : '';
           const segTotal = (it.totalSales > 0 || it.totalStock > 0) ? getClassification(stTotal, rTotal) : '';
 
           rowsHtml += `
@@ -4820,7 +4269,7 @@
             const hasCSt = (c.yearSales + c.totalStock) > 0;
             const cStNum = hasCSt ? (c.yearSales / (c.yearSales + c.totalStock) * 100) : null;
             const cSt = cStNum !== null ? cStNum.toFixed(1) + '%' : '';
-            const cR = c.monthSales > 0 ? (c.totalStock / c.monthSales).toFixed(1) : '';
+            const cR = c.monthSales > 0 ? (c.inStock / c.monthSales).toFixed(1) : '';
             const cSeg = (c.sales > 0 || c.totalStock > 0) ? getClassification(cSt, cR) : '';
             const diffColor = diff > 0.05 ? 'color:#2563eb;font-weight:bold;' : (diff < -0.05 ? 'color:#ea580c;font-weight:bold;' : 'color:#64748b;');
 
@@ -4871,17 +4320,19 @@
           </table>
         `;
       } else {
+        // 按颜色尺码横向矩阵 PDF (含图片)
         const sizes = STORE.availableSizes;
         let rowsHtml = '';
         exportItems.forEach(it => {
           const imgUrl = (it.product && it.product.imgUrl) ? it.product.imgUrl : '';
           const metrics = [
-            { key: 'sales', label: '销量' },
+            { key: 'sales', label: '期间销量' },
+            { key: 'monthSales', label: '本月销量' },
             { key: 'totalStock', label: '总库存' },
-            { key: 'diffShare', label: '库销占比差' }
+            { key: 'diffShare', label: '总库销占比差' }
           ];
           metrics.forEach((m, mIdx) => {
-            rowsHtml += `<tr style="${mIdx === 0 ? 'border-top:2px solid #334155;' : ''}background:#f8fafc;">`;
+            rowsHtml += `<tr style="${mIdx === 0 ? 'border-top:2px solid #334155;' : ''}background:${m.key === 'monthSales' ? '#fffbeb' : '#f8fafc'};">`;
             if (mIdx === 0) {
               rowsHtml += `<td rowspan="${metrics.length}" style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;font-family:Arial,sans-serif;">${it.uCode}</td>`;
               rowsHtml += `<td rowspan="${metrics.length}" style="border:1px solid #cbd5e1;padding:4px;text-align:center;">
@@ -4889,9 +4340,10 @@
               </td>`;
               rowsHtml += `<td rowspan="${metrics.length}" style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;">总计</td>`;
             }
-            rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;">${m.label}</td>`;
+            rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;${m.key === 'monthSales' ? 'color:#1d4ed8;' : ''}">${m.label}</td>`;
             sizes.forEach(sz => {
               const s = it.itemSizes.sales.get(sz) || 0;
+              const mSale = it.itemSizes.monthSales ? (it.itemSizes.monthSales.get(sz) || 0) : 0;
               const totSt = it.itemSizes.totalStock.get(sz) || 0;
               const inSt = it.itemSizes.inStock.get(sz) || 0;
               const sShare = it.totalSales > 0 ? (s / it.totalSales) * 100 : 0;
@@ -4899,16 +4351,17 @@
               const diff = stShare - sShare;
               let cellTxt = '';
               if (m.key === 'sales') cellTxt = s > 0 ? s.toLocaleString() : '';
+              else if (m.key === 'monthSales') cellTxt = mSale > 0 ? mSale.toLocaleString() : '';
               else if (m.key === 'totalStock') cellTxt = totSt > 0 ? totSt.toLocaleString() : '';
               else if (m.key === 'diffShare') {
                 if (diff > 0.05) cellTxt = `+${diff.toFixed(1)}%`;
                 else if (diff < -0.05) cellTxt = `${diff.toFixed(1)}%`;
                 else if (totSt > 0 || inSt > 0) cellTxt = '0.0%';
               }
-              rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-family:Arial,sans-serif;">${cellTxt}</td>`;
+              rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-family:Arial,sans-serif;${m.key === 'monthSales' && mSale > 0 ? 'font-weight:bold;color:#1e40af;border:1.5px solid #2563eb;' : ''}">${cellTxt}</td>`;
             });
-            const sumTxt = m.key === 'sales' ? (it.totalSales || '') : (m.key === 'totalStock' ? (it.totalStock || '') : '0.0%');
-            rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;">${sumTxt}</td></tr>`;
+            const sumTxt = m.key === 'sales' ? (it.totalSales || '') : (m.key === 'monthSales' ? (it.monthSales || '') : (m.key === 'totalStock' ? (it.totalStock || '') : '0.0%'));
+            rowsHtml += `<td style="border:1px solid #cbd5e1;padding:4px;text-align:center;font-weight:bold;${m.key === 'monthSales' ? 'color:#b45309;' : ''}">${sumTxt}</td></tr>`;
           });
         });
 
