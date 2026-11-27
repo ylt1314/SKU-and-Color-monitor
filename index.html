@@ -530,14 +530,6 @@
     </div>
   </section>
 
-  <!-- 系统顶端全局原创保护水印条（登录封面与系统主页顶端常驻显示） -->
-  <div id="top-copyright-watermark" class="fixed top-1.5 left-1/2 -translate-x-1/2 z-[120] pointer-events-none select-none">
-    <div class="px-4 py-1 rounded-full bg-white/80 backdrop-blur-md border border-sky-200/90 shadow-xs flex items-center space-x-2 text-[11px] font-bold text-slate-600 tracking-wide">
-      <i class="fa-solid fa-shield-halved text-sky-600"></i>
-      <span>ylt（杨良涛制作）-请尊重原创，盗版必究</span>
-    </div>
-  </div>
-
   <!-- 顶部状态导航栏 -->
   <header id="app-header" class="hidden bg-white border-b border-gray-200 px-6 py-2.5 flex flex-wrap items-center justify-between shadow-sm sticky top-0 z-40">
     <div class="flex items-center space-x-3">
@@ -545,10 +537,7 @@
         <i class="fa-solid fa-chart-pie"></i>
       </div>
       <div>
-        <div class="flex flex-wrap items-center gap-2">
-          <h1 class="text-base font-bold text-gray-900 leading-tight">畅销款主推款SKU颜色尺码监控看板</h1>
-          <span class="px-2 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-[11px] font-bold text-amber-800 select-none">ylt（杨良涛制作）-请尊重原创，盗版必究</span>
-        </div>
+        <h1 class="text-base font-bold text-gray-900 leading-tight">畅销款主推款SKU颜色尺码监控看板</h1>
         <p class="text-[11px] text-gray-500">基于统一货号的多表秒级聚合引擎 (支持80万+行大数据分析)</p>
       </div>
     </div>
@@ -574,7 +563,7 @@
         <input type="file" id="excel-file-input" accept=".xlsx, .xls, .csv" class="hidden" />
       </label>
 
-      <!-- 管理员专属：自定义账号管理按钮（仅14599登录可见） -->
+      <!-- 管理员专属：自定义账号管理按钮（仅10086-系统管理员登录可见） -->
       <button id="btn-account-manage" class="hidden px-3 py-1.5 bg-indigo-50 border border-indigo-300 text-indigo-700 hover:bg-indigo-100 rounded text-xs font-medium flex items-center space-x-1.5 shadow-xs transition" title="管理员专属：新增与管理自定义登录账号">
         <i class="fa-solid fa-user-plus text-indigo-600"></i>
         <span>账号管理</span>
@@ -1504,7 +1493,7 @@
           </div>
           <div>
             <h3 class="text-sm font-bold text-slate-900">自定义账号管理中心</h3>
-            <p class="text-[11px] text-slate-500">仅管理员 (14599) 可见 · 新增账号与密码立即可用于登录</p>
+            <p class="text-[11px] text-slate-500">仅管理员 (10086-系统管理员) 可见 · 新增账号与密码立即可用于登录</p>
           </div>
         </div>
         <button type="button" onclick="closeAccountManageModal()" class="w-8 h-8 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition">
@@ -1558,10 +1547,11 @@
   <script>
     const SIZES_STANDARD = ['35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47'];
 
-    const ADMIN_ACCOUNT = '14599';
+    const ADMIN_ACCOUNT = '10086-系统管理员';
     const CUSTOM_ACCOUNTS_STORAGE_KEY = 'sku_monitor_custom_accounts_v1';
     const ACCOUNT_PASSWORDS = {
-      '14599': '888888'
+      '10086-系统管理员': '202788',
+      'Test-1': '888888'
     };
     let CURRENT_LOGGED_ACCOUNT = null;
 
@@ -1983,8 +1973,8 @@
             msgEl.classList.remove('hidden');
             return;
           }
-          if (newAcc === ADMIN_ACCOUNT) {
-            msgEl.innerText = '内置管理员账号 14599 不可覆盖';
+          if (Object.prototype.hasOwnProperty.call(ACCOUNT_PASSWORDS, newAcc)) {
+            msgEl.innerText = `内置账号 ${newAcc} 不可覆盖`;
             msgEl.classList.remove('hidden');
             return;
           }
@@ -2295,9 +2285,17 @@
         <div class="flex items-center justify-between px-4 py-2.5 bg-indigo-50/40">
           <div class="flex items-center space-x-2">
             <span class="px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">超级管理员</span>
-            <span class="font-bold text-slate-800 font-mono">14599</span>
+            <span class="font-bold text-slate-800 font-mono">10086-系统管理员</span>
           </div>
-          <span class="text-[11px] text-slate-400">内置默认权限（不可删除）</span>
+          <span class="text-[11px] text-slate-400">内置管理员权限（不可删除）</span>
+        </div>
+        <div class="flex items-center justify-between px-4 py-2.5 bg-slate-50/60">
+          <div class="flex items-center space-x-2">
+            <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-700 text-[10px] font-semibold">子账号</span>
+            <span class="font-semibold text-slate-800 font-mono">Test-1</span>
+            <span class="text-slate-400 text-[11px]">密码已保护</span>
+          </div>
+          <span class="text-[11px] text-slate-400">内置子账号（无添加账号权限）</span>
         </div>
       `;
       if (entries.length === 0) {
