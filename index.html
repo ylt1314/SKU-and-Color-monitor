@@ -291,6 +291,23 @@
         0 -3px 12px rgba(14, 165, 233, 0.12) inset;
       border: 1.5px solid rgba(56, 189, 248, 0.55);
     }
+    /* 登录封面整体3D立体外边框舞台 */
+    .login-cover-3d-stage {
+      perspective: 1600px;
+    }
+    .login-cover-3d-frame {
+      transform-style: preserve-3d;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.78) 0%, rgba(240, 249, 255, 0.68) 55%, rgba(238, 242, 255, 0.72) 100%);
+      border: 2px solid rgba(56, 189, 248, 0.62);
+      border-bottom-width: 5px;
+      border-bottom-color: rgba(14, 165, 233, 0.45);
+      box-shadow:
+        0 35px 80px -18px rgba(14, 165, 233, 0.28),
+        0 18px 36px -12px rgba(79, 70, 229, 0.16),
+        0 2px 0 1px rgba(255, 255, 255, 0.95) inset,
+        0 -4px 16px rgba(56, 189, 248, 0.14) inset;
+      transition: transform 0.22s ease-out, box-shadow 0.25s ease;
+    }
     .tech-3d-ring {
       position: absolute;
       left: 50%;
@@ -387,7 +404,22 @@
       </circle>
     </svg>
 
-    <div class="relative z-10 w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+    <!-- 登录封面整体3D立体边框容器 -->
+    <div class="login-cover-3d-stage relative z-10 w-full max-w-6xl">
+      <!-- 背后3D立体悬浮光影底座 -->
+      <div class="absolute -inset-3 rounded-[2rem] bg-gradient-to-br from-sky-400/20 via-indigo-300/15 to-cyan-300/20 blur-2xl pointer-events-none"></div>
+      <div class="absolute inset-0 translate-x-3 translate-y-3 rounded-3xl border border-sky-300/45 bg-sky-100/30 pointer-events-none"></div>
+
+      <div id="login-cover-3d-frame" class="login-cover-3d-frame relative w-full rounded-3xl p-6 md:p-10 backdrop-blur-xl overflow-hidden">
+        <!-- 四角3D科技边框角标 -->
+        <span class="absolute top-3 left-3 w-5 h-5 border-t-[3px] border-l-[3px] border-sky-500 rounded-tl-lg pointer-events-none"></span>
+        <span class="absolute top-3 right-3 w-5 h-5 border-t-[3px] border-r-[3px] border-indigo-500 rounded-tr-lg pointer-events-none"></span>
+        <span class="absolute bottom-3 left-3 w-5 h-5 border-b-[3px] border-l-[3px] border-sky-500 rounded-bl-lg pointer-events-none"></span>
+        <span class="absolute bottom-3 right-3 w-5 h-5 border-b-[3px] border-r-[3px] border-indigo-500 rounded-br-lg pointer-events-none"></span>
+        <!-- 顶部边框高光流光条 -->
+        <div class="absolute top-0 left-16 right-16 h-[3px] rounded-b-full bg-gradient-to-r from-transparent via-sky-500 to-transparent shadow-[0_2px_12px_rgba(14,165,233,0.65)] pointer-events-none"></div>
+
+        <div class="relative z-10 w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
       <!-- 左侧：主推畅销款颜色尺码监控 & 偏码断码预警主题展示区 -->
       <div class="hidden lg:flex lg:col-span-7 flex-col space-y-5 pr-4">
         <div class="inline-flex items-center self-start space-x-2 px-3.5 py-1.5 rounded-full bg-white/85 border border-sky-200/90 shadow-sm backdrop-blur-md">
@@ -525,6 +557,8 @@
             <button type="submit" class="w-full rounded-xl bg-gradient-to-r from-sky-500 via-blue-600 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-[0_10px_20px_-5px_rgba(37,99,235,0.45),inset_0_1px_1px_rgba(255,255,255,0.6)] transition transform hover:-translate-y-0.5 hover:from-sky-400 hover:to-indigo-500 active:translate-y-0">登 录 系 统</button>
           </form>
           <p class="mt-5 text-center text-xs text-slate-500">数据仅在当前浏览器本地安全处理，无外网传输</p>
+        </div>
+      </div>
         </div>
       </div>
     </div>
@@ -1775,6 +1809,22 @@
         requestAnimationFrame(draw);
       }
       draw();
+
+      const coverEl = document.getElementById('login-cover');
+      const frameEl = document.getElementById('login-cover-3d-frame');
+      if (coverEl && frameEl) {
+        coverEl.addEventListener('mousemove', (e) => {
+          const rect = coverEl.getBoundingClientRect();
+          const cx = rect.width / 2;
+          const cy = rect.height / 2;
+          const rotY = ((e.clientX - rect.left - cx) / cx) * 2.2;
+          const rotX = -((e.clientY - rect.top - cy) / cy) * 2.2;
+          frameEl.style.transform = `rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg)`;
+        });
+        coverEl.addEventListener('mouseleave', () => {
+          frameEl.style.transform = 'rotateX(0deg) rotateY(0deg)';
+        });
+      }
     }
 
     window.addEventListener('DOMContentLoaded', () => {
